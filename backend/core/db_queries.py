@@ -425,6 +425,78 @@ async def search_similar_points(
         return [dict(row) for row in rows]
 
 
+async def search_points_hybrid(
+    pool_or_conn: PoolOrConn,
+    query_embedding: list[float],
+    query_text: str,
+    fetch: int = 5,
+    candidate_pool: int = 50,
+    rrf_k: int = 60,
+) -> list[dict]:
+    """
+    Hybrid search = dense (vector cosine) + sparse (Postgres FTS), fused with
+    Reciprocal Rank Fusion. Each retriever contributes 1/(rrf_k + rank); scores
+    are summed and the top `fetch` rows returned. Catches what pure vector search
+    misses (names, exact terms, jargon) without dropping semantic matches.
+
+    Requires the `fts` generated column on extracted_points (schema.sql /
+    migration_add_fts.py). Returns the same columns as search_similar_points,
+    plus `rrf_score`.
+    """
+    async with await _acquire(pool_or_conn) as conn:
+        vec_str = "[" + ",".join(str(f) for f in query_embedding) + "]"
+        rows = await conn.fetch(
+            """
+            WITH vec AS (
+                SELECT ep.id,
+                       ROW_NUMBER() OVER (ORDER BY ep.embedding <=> $1::text::vector) AS rnk
+                FROM extracted_points ep
+                WHERE ep.embedding IS NOT NULL
+                ORDER BY ep.embedding <=> $1::text::vector
+                LIMIT $3
+            ),
+            kw AS (
+                SELECT ep.id,
+                       ROW_NUMBER() OVER (ORDER BY ts_rank_cd(ep.fts, q) DESC) AS rnk
+                FROM extracted_points ep, websearch_to_tsquery('english', $2) q
+                WHERE ep.fts @@ q
+                LIMIT $3
+            ),
+            fused AS (
+                SELECT COALESCE(vec.id, kw.id) AS id,
+                       COALESCE(1.0 / ($4 + vec.rnk), 0.0)
+                     + COALESCE(1.0 / ($4 + kw.rnk), 0.0) AS rrf_score
+                FROM vec
+                FULL OUTER JOIN kw ON vec.id = kw.id
+            )
+            SELECT
+                ep.id,
+                ep.content,
+                ep.content_type,
+                ep.capture_id,
+                ep.created_at,
+                CASE WHEN ep.embedding IS NOT NULL
+                     THEN 1 - (ep.embedding <=> $1::text::vector)
+                     ELSE NULL END AS similarity,
+                f.rrf_score,
+                c.raw_text AS capture_raw_text,
+                c.source_type AS capture_source_type,
+                c.created_at AS capture_created_at
+            FROM fused f
+            JOIN extracted_points ep ON ep.id = f.id
+            JOIN captures c ON c.id = ep.capture_id
+            ORDER BY f.rrf_score DESC
+            LIMIT $5
+            """,
+            vec_str,
+            query_text,
+            candidate_pool,
+            rrf_k,
+            fetch,
+        )
+        return [dict(row) for row in rows]
+
+
 # ============================================================
 # QUESTION MANAGEMENT QUERIES
 # ============================================================

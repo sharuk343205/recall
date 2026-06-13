@@ -154,3 +154,15 @@ CREATE TABLE IF NOT EXISTS gym_sessions (
 
 CREATE INDEX IF NOT EXISTS idx_gym_sessions_exercise ON gym_sessions (exercise, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_gym_sessions_created ON gym_sessions (created_at DESC);
+
+-- ============================================================
+-- Hybrid search: full-text-search vector on extracted_points
+-- (keyword half of vector+FTS Reciprocal Rank Fusion)
+-- ============================================================
+
+ALTER TABLE extracted_points
+    ADD COLUMN IF NOT EXISTS fts tsvector
+    GENERATED ALWAYS AS (to_tsvector('english', content)) STORED;
+
+CREATE INDEX IF NOT EXISTS idx_extracted_points_fts
+    ON extracted_points USING gin (fts);

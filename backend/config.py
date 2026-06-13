@@ -22,6 +22,14 @@ class Settings(BaseSettings):
     SEARCH_DEFAULT_LIMIT: int = 5
     SEARCH_MIN_SIMILARITY: float = 0.3
     SEARCH_MAX_CONTEXT_TOKENS: int = 3000
+    # Hybrid search: fuse vector + keyword (Postgres FTS) via Reciprocal Rank Fusion.
+    SEARCH_HYBRID: bool = True
+    SEARCH_CANDIDATE_POOL: int = 50   # candidates pulled per retriever before fusion
+    SEARCH_RRF_K: int = 60            # RRF constant (standard default)
+
+    # Reranking (optional — no-op unless COHERE_API_KEY is set)
+    COHERE_API_KEY: str = ""
+    COHERE_RERANK_MODEL: str = "rerank-v3.5"
 
     # Deepgram Voice Agent
     DEEPGRAM_API_KEY: str = ""

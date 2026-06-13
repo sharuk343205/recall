@@ -1,10 +1,11 @@
-"""Knowledge search service — semantic search + RAG synthesis."""
+"""Knowledge search service — hybrid (vector + keyword) retrieval + RAG synthesis."""
 import logging
 from openai import AsyncOpenAI
 import asyncpg
 
 from core.embedder import embed_text
-from core.db_queries import search_similar_points
+from core.db_queries import search_similar_points, search_points_hybrid
+from core.reranker import maybe_rerank
 from core import llm
 from config import settings
 
@@ -28,11 +29,13 @@ class KnowledgeService:
         # 1. Embed query
         query_embedding = await embed_text(self.openai, query)
 
-        # 2. Vector search
-        results = await search_similar_points(
-            self.db_pool, query_embedding,
-            limit=limit, min_similarity=min_similarity,
-        )
+        # 2. Retrieve. Hybrid (vector + keyword via RRF) by default; pull a wider
+        #    candidate pool when a reranker is configured, then trim after reranking.
+        results = await self._retrieve(query, query_embedding, limit, min_similarity)
+
+        # 2b. Optional rerank (no-op unless COHERE_API_KEY is set), then trim to limit.
+        results = await maybe_rerank(query, results, top_n=limit)
+        results = results[:limit]
 
         # 3. No results
         if not results:
@@ -62,6 +65,38 @@ class KnowledgeService:
             "has_answer": llm_response["has_answer"],
         }
 
+    async def _retrieve(
+        self,
+        query: str,
+        query_embedding: list[float],
+        limit: int,
+        min_similarity: float,
+    ) -> list[dict]:
+        """Hybrid retrieval with a vector-only fallback.
+
+        Falls back to pure vector search if hybrid isn't enabled, or if the `fts`
+        column hasn't been migrated yet (so an un-migrated DB still works)."""
+        if settings.SEARCH_HYBRID:
+            # Pull a wider pool when reranking so the reranker has candidates to sort.
+            fetch = settings.SEARCH_CANDIDATE_POOL if settings.COHERE_API_KEY else limit
+            try:
+                return await search_points_hybrid(
+                    self.db_pool, query_embedding, query,
+                    fetch=fetch,
+                    candidate_pool=settings.SEARCH_CANDIDATE_POOL,
+                    rrf_k=settings.SEARCH_RRF_K,
+                )
+            except asyncpg.UndefinedColumnError:
+                logger.warning(
+                    "extracted_points.fts missing — falling back to vector-only search. "
+                    "Run migration_add_fts.py (or apply schema.sql) to enable hybrid search."
+                )
+
+        return await search_similar_points(
+            self.db_pool, query_embedding,
+            limit=limit, min_similarity=min_similarity,
+        )
+
 
 def _build_context(
     results: list[dict],
@@ -84,13 +119,14 @@ def _build_context(
         if estimated_tokens + entry_tokens > max_tokens:
             break
 
+        sim = result.get("similarity")
         context_parts.append(entry)
         sources.append({
             "index": i,
             "capture_id": str(result["capture_id"]),
             "content": result["content"],
             "content_type": result["content_type"],
-            "similarity": round(float(result["similarity"]), 3),
+            "similarity": round(float(sim), 3) if sim is not None else 0.0,
             "captured_at": result["capture_created_at"].isoformat(),
         })
         estimated_tokens += entry_tokens
