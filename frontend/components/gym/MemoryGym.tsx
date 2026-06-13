@@ -634,7 +634,7 @@ function NameFace({ onBack, onComplete }: { onBack: () => void; onComplete: OnCo
           onAgain={start} onBack={onBack} />
       ) : phase === "idle" ? (
         <div className="flex flex-col items-center gap-5">
-          <Stage><div className="flex flex-col items-center gap-3 px-8 text-center"><Users size={30} className="text-rose-500" /><p className="text-sm text-muted-foreground">Memorize {COUNT} faces with their names, then match each face to the right name.</p></div></Stage>
+          <Stage><div className="flex flex-col items-center gap-3 px-8 text-center"><Users size={30} className="text-rose-500" /><p className="text-sm text-muted-foreground">Memorize {COUNT} faces with their names, then match each face to the right name.</p><p className="text-xs text-muted-foreground/80">Tip: link each name to a vivid detail on the face (&ldquo;Mike&apos;s big smile&rdquo;). Building the association is what makes names stick — and what carries over to real life.</p></div></Stage>
           <Btn accent="rose" onClick={start} full><Play size={16} /> Start</Btn>
         </div>
       ) : phase === "study" ? (
@@ -682,7 +682,7 @@ function NameFace({ onBack, onComplete }: { onBack: () => void; onComplete: OnCo
 
 /* ============================== HUB ============================== */
 const EXERCISES: { key: string; gymKey: GymExercise; name: string; tag: string; icon: any; accent: Accent; desc: string; pb: (n: number) => string }[] = [
-  { key: "nback", gymKey: "dual_n_back", name: "Dual N-Back", tag: "Working memory", icon: Brain, accent: "primary", desc: "Track position and sound together. The benchmark working-memory drill.", pb: (n) => `${n}%` },
+  { key: "nback", gymKey: "dual_n_back", name: "Dual N-Back", tag: "Working memory", icon: Brain, accent: "primary", desc: "Track position and sound together — the classic working-memory game.", pb: (n) => `${n}%` },
   { key: "span", gymKey: "span", name: "Span Drill", tag: "Memory span", icon: Hash, accent: "amber", desc: "Hold a growing string of digits — forward or reversed.", pb: (n) => `${n} digits` },
   { key: "math", gymKey: "math_ladder", name: "Math Ladder", tag: "Processing speed", icon: Calculator, accent: "emerald", desc: "60 seconds of arithmetic that speeds up as you streak.", pb: (n) => `${n} solved` },
   { key: "pattern", gymKey: "pattern", name: "Pattern Puzzles", tag: "Fluid reasoning", icon: Shapes, accent: "primary", desc: "Spot the rule and predict what comes next.", pb: (n) => `${n}/10` },
@@ -711,7 +711,7 @@ export function MemoryGym() {
 
   return (
     <div className="mx-auto flex w-full max-w-md flex-col gap-4">
-      <p className="text-sm text-muted-foreground">Five drills for working memory, speed, and recall. A few minutes daily; difficulty adapts to you in N-Back, Span, and Math.</p>
+      <p className="text-sm text-muted-foreground">Five quick games for daily mental exercise. They&apos;re fun and your scores will climb with practice — think of them as a warm-up, not a replacement for the real memory work in your Vault.</p>
       <div className="flex flex-col gap-3">
         {EXERCISES.map((e, idx) => {
           const Icon = e.icon;
@@ -738,6 +738,24 @@ export function MemoryGym() {
             </button>
           );
         })}
+      </div>
+
+      <div className="rounded-2xl border border-border bg-muted/40 p-4 text-xs leading-relaxed text-muted-foreground">
+        <p className="mb-1 font-semibold text-foreground">A note on brain training</p>
+        <p>
+          Evidence suggests you mostly get better at the specific game you practice — broad transfer to
+          everyday memory or intelligence isn&apos;t well established (
+          <a
+            href="https://journals.sagepub.com/doi/10.1177/1529100616661983"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline underline-offset-2 hover:text-foreground"
+          >
+            Simons et al., 2016
+          </a>
+          ). The most reliable way to remember what matters to <em>you</em> is spaced retrieval practice —
+          that&apos;s what the rest of ReCall is built around.
+        </p>
       </div>
     </div>
   );
