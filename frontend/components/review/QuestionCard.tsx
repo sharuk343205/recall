@@ -50,7 +50,7 @@ export function QuestionCard({
                 className="flex items-center gap-2 text-sm text-primary/70 hover:text-primary transition-colors"
               >
                 <Lightbulb className="h-4 w-4" />
-                <span>{showHint ? "Hide hint" : "Show hint"}</span>
+                <span>{showHint ? "Hide hint" : "Stuck? Try recalling first, then reveal a hint"}</span>
                 {showHint ? (
                   <ChevronUp className="h-3 w-3" />
                 ) : (
