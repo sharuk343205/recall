@@ -188,7 +188,7 @@ class GraphService:
                     state,
                     due
                 FROM questions
-                WHERE source_point_id = $1
+                WHERE extracted_point_id = $1
                 ORDER BY created_at
             """
             question_rows = await conn.fetch(questions_query, point_id)

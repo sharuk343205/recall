@@ -16,13 +16,9 @@ os.environ.setdefault("DATABASE_URL", "postgresql://test:test@localhost/test")
 os.environ.setdefault("OPENAI_API_KEY", "sk-test-key")
 
 from services.voice_service import (
-    VoiceSession,
+    UnifiedVoiceSession,
     VoiceSessionManager,
-    _ALLOWED_FUNCTIONS,
-    COMMON_FUNCTIONS,
-    CAPTURE_FUNCTIONS,
-    REVIEW_FUNCTIONS,
-    TEACH_FUNCTIONS,
+    UNIFIED_FUNCTIONS,
 )
 
 
@@ -61,25 +57,25 @@ class TestBuildSettingsConfig:
     """Verify Deepgram Settings message matches API spec."""
 
     def test_settings_type_is_correct(self, manager):
-        session = VoiceSession(mode="capture")
+        session = UnifiedVoiceSession()
         config = manager.build_settings_config(session)
         assert config["type"] == "Settings"
 
     def test_audio_input_format(self, manager):
-        session = VoiceSession(mode="capture")
+        session = UnifiedVoiceSession()
         config = manager.build_settings_config(session)
         assert config["audio"]["input"]["encoding"] == "linear16"
         assert config["audio"]["input"]["sample_rate"] == 16000
 
     def test_audio_output_format(self, manager):
-        session = VoiceSession(mode="capture")
+        session = UnifiedVoiceSession()
         config = manager.build_settings_config(session)
         assert config["audio"]["output"]["encoding"] == "linear16"
         assert config["audio"]["output"]["sample_rate"] == 24000
         assert config["audio"]["output"]["container"] == "none"
 
     def test_listen_provider_nested(self, manager):
-        session = VoiceSession(mode="capture")
+        session = UnifiedVoiceSession()
         config = manager.build_settings_config(session)
         listen = config["agent"]["listen"]
         assert "provider" in listen
@@ -88,7 +84,7 @@ class TestBuildSettingsConfig:
         assert "keyterms" in listen["provider"]
 
     def test_think_provider_nested(self, manager):
-        session = VoiceSession(mode="capture")
+        session = UnifiedVoiceSession()
         config = manager.build_settings_config(session)
         think = config["agent"]["think"]
         assert think["provider"]["type"] == "open_ai"
@@ -101,43 +97,43 @@ class TestBuildSettingsConfig:
         assert "max_tokens" not in think["provider"]
 
     def test_speak_provider_nested(self, manager):
-        session = VoiceSession(mode="capture")
+        session = UnifiedVoiceSession()
         config = manager.build_settings_config(session)
         speak = config["agent"]["speak"]
         assert "provider" in speak
         assert speak["provider"]["type"] == "deepgram"
         assert "model" in speak["provider"]
 
-    def test_functions_included_per_mode(self, manager):
-        for mode_name in ("capture", "review", "teach"):
-            session = VoiceSession(mode=mode_name)
-            config = manager.build_settings_config(session)
-            fn_names = {f["name"] for f in config["agent"]["think"]["functions"]}
-            # Common functions always present
-            assert "search_knowledge" in fn_names
-            assert "end_session" in fn_names
+    def test_core_functions_always_included(self, manager):
+        # The unified session exposes one function set rather than a per-mode subset.
+        session = UnifiedVoiceSession()
+        config = manager.build_settings_config(session)
+        fn_names = {f["name"] for f in config["agent"]["think"]["functions"]}
+        assert "search_knowledge" in fn_names
+        assert "end_session" in fn_names
 
     def test_capture_mode_has_finish_capture(self, manager):
-        session = VoiceSession(mode="capture")
+        session = UnifiedVoiceSession()
         config = manager.build_settings_config(session)
         fn_names = {f["name"] for f in config["agent"]["think"]["functions"]}
         assert "finish_capture" in fn_names
         assert "save_why_it_matters" in fn_names
 
-    def test_review_mode_has_review_functions(self, manager):
-        session = VoiceSession(mode="review")
+    def test_review_functions_exposed(self, manager):
+        session = UnifiedVoiceSession()
         config = manager.build_settings_config(session)
         fn_names = {f["name"] for f in config["agent"]["think"]["functions"]}
-        assert "get_next_question" in fn_names
+        # "rate_question" is gone — evaluate_answer auto-rates via FSRS.
+        assert "next_question" in fn_names
         assert "evaluate_answer" in fn_names
-        assert "rate_question" in fn_names
+        assert "start_review_session" in fn_names
 
-    def test_teach_mode_has_teach_functions(self, manager):
-        session = VoiceSession(mode="teach")
-        config = manager.build_settings_config(session)
-        fn_names = {f["name"] for f in config["agent"]["think"]["functions"]}
-        assert "get_current_teach_chunk" in fn_names
-        assert "submit_teach_answer" in fn_names
+    @pytest.mark.skip(
+        reason="teach-by-voice was dropped from the unified agent; teaching is HTTP-only "
+               "via /api/teach — see UNIFIED_FUNCTIONS"
+    )
+    def test_teach_mode_has_teach_functions(self):
+        pass
 
 
 # =========================================================================
@@ -145,38 +141,40 @@ class TestBuildSettingsConfig:
 # =========================================================================
 
 class TestFunctionWhitelist:
-    """Verify function calls are gated by mode."""
+    """
+    Function calls are gated by session STATE, not by mode. A fresh unified session
+    has no review queue and an empty transcript, so review/capture calls must be
+    refused until the relevant workflow has been started.
+    """
 
     @pytest.mark.asyncio
-    async def test_capture_rejects_review_functions(self, manager):
-        session = VoiceSession(mode="capture")
+    async def test_next_question_rejected_without_active_review(self, manager):
+        session = UnifiedVoiceSession()
         result = json.loads(await manager.handle_function_call(session, "get_next_question", {}))
         assert "error" in result
-        assert "not available" in result["error"].lower()
 
     @pytest.mark.asyncio
-    async def test_review_rejects_capture_functions(self, manager):
-        session = VoiceSession(mode="review")
+    async def test_finish_capture_rejected_without_transcript(self, manager):
+        session = UnifiedVoiceSession()
         result = json.loads(await manager.handle_function_call(session, "finish_capture", {}))
         assert "error" in result
 
     @pytest.mark.asyncio
-    async def test_teach_rejects_review_functions(self, manager):
-        session = VoiceSession(mode="teach")
+    async def test_rate_question_rejected_without_active_review(self, manager):
+        session = UnifiedVoiceSession()
         result = json.loads(await manager.handle_function_call(session, "rate_question", {}))
         assert "error" in result
 
     @pytest.mark.asyncio
     async def test_unknown_function_rejected(self, manager):
-        session = VoiceSession(mode="capture")
+        session = UnifiedVoiceSession()
         result = json.loads(await manager.handle_function_call(session, "hack_system", {}))
         assert "error" in result
 
-    def test_all_modes_allow_search_and_end(self):
-        for mode_name in ("capture", "review", "teach"):
-            allowed = _ALLOWED_FUNCTIONS[mode_name]
-            assert "search_knowledge" in allowed
-            assert "end_session" in allowed
+    def test_core_functions_always_exposed(self):
+        names = {f["name"] for f in UNIFIED_FUNCTIONS}
+        assert "search_knowledge" in names
+        assert "end_session" in names
 
 
 # =========================================================================
@@ -186,8 +184,8 @@ class TestFunctionWhitelist:
 class TestReviewFlow:
     """Test the review state machine: get → evaluate → rate → advance."""
 
-    def _make_review_session(self) -> VoiceSession:
-        session = VoiceSession(mode="review")
+    def _make_review_session(self) -> UnifiedVoiceSession:
+        session = UnifiedVoiceSession()
         session.review_queue = [
             {"question_id": "00000000-0000-0000-0000-000000000001", "question_text": "What is X?", "question_type": "recall", "mnemonic_hint": None, "technique_used": None},
             {"question_id": "00000000-0000-0000-0000-000000000002", "question_text": "What is Y?", "question_type": "recall", "mnemonic_hint": None, "technique_used": None},
@@ -196,48 +194,62 @@ class TestReviewFlow:
         session.review_index = 0
         return session
 
-    def test_get_next_question_returns_first(self, manager):
+    # Rating is no longer a separate _rate_question call the agent makes; evaluating an
+    # answer auto-rates it via FSRS and advances. These drive _evaluate_answer instead,
+    # with ReviewService patched so no LLM or DB is touched.
+    @staticmethod
+    def _patch_review_service(score="correct", suggested_rating=3):
+        patcher = patch("services.voice_service.ReviewService")
+        MockRS = patcher.start()
+        mock_svc = MockRS.return_value
+        mock_svc.evaluate_answer = AsyncMock(return_value=MagicMock(
+            score=score,
+            suggested_rating=suggested_rating,
+            correct_answer="X is X.",
+            feedback="Good.",
+        ))
+        mock_svc.rate = AsyncMock(return_value=MagicMock(
+            next_due="2026-04-20T00:00:00Z", interval_days=2, state_label="learning",
+        ))
+        return patcher, mock_svc
+
+    @pytest.mark.asyncio
+    async def test_get_next_question_skips_and_advances(self, manager):
+        """
+        next_question is the skip escape hatch: it auto-rates the question the user
+        is on and moves to the following one, so from index 0 it yields question 2.
+        """
         session = self._make_review_session()
-        result = manager._get_next_question(session)
+        result = await manager._get_next_question(session)
         assert result["done"] is False
-        assert result["question_id"] == "00000000-0000-0000-0000-000000000001"
-        assert result["question_number"] == 0
+        assert result["question_id"] == "00000000-0000-0000-0000-000000000002"
         assert result["total_questions"] == 3
-
-    def test_get_next_question_is_idempotent(self, manager):
-        """Calling get_next_question twice without rating should return the same question."""
-        session = self._make_review_session()
-        r1 = manager._get_next_question(session)
-        r2 = manager._get_next_question(session)
-        assert r1["question_id"] == r2["question_id"]
-        assert session.review_index == 0  # Not advanced
+        assert session.review_index == 1
 
     @pytest.mark.asyncio
-    async def test_rate_advances_index(self, manager):
+    async def test_evaluate_advances_index_and_records_rating(self, manager):
         session = self._make_review_session()
-
-        # Mock the ReviewService.rate call
-        with patch("services.voice_service.ReviewService") as MockReviewSvc:
-            mock_svc = MockReviewSvc.return_value
-            mock_svc.rate = AsyncMock(return_value=MagicMock(
-                next_due="2026-04-20T00:00:00Z",
-                interval_days=2,
-                state_label="learning",
-            ))
-
-            result = await manager._rate_question("00000000-0000-0000-0000-000000000001", 3, session)
-            assert "error" not in result
-            assert session.review_index == 1
-            assert "00000000-0000-0000-0000-000000000001" in session.rated_question_ids
+        patcher, _ = self._patch_review_service()
+        try:
+            result = await manager._evaluate_answer(
+                "00000000-0000-0000-0000-000000000001", "an answer", session)
+        finally:
+            patcher.stop()
+        assert "error" not in result
+        assert session.review_index == 1
+        assert "00000000-0000-0000-0000-000000000001" in session.rated_question_ids
 
     @pytest.mark.asyncio
-    async def test_duplicate_rating_rejected(self, manager):
+    async def test_already_rated_question_not_rated_twice(self, manager):
         session = self._make_review_session()
         session.rated_question_ids.add("00000000-0000-0000-0000-000000000001")
-
-        result = await manager._rate_question("00000000-0000-0000-0000-000000000001", 3, session)
-        assert "error" in result
-        assert "already rated" in result["error"].lower()
+        patcher, mock_svc = self._patch_review_service()
+        try:
+            await manager._evaluate_answer(
+                "00000000-0000-0000-0000-000000000001", "an answer", session)
+        finally:
+            patcher.stop()
+        mock_svc.rate.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_invalid_question_id_rejected_evaluate(self, manager):
@@ -247,44 +259,35 @@ class TestReviewFlow:
         assert "not found" in result["error"].lower()
 
     @pytest.mark.asyncio
-    async def test_invalid_question_id_rejected_rate(self, manager):
-        session = self._make_review_session()
-        result = await manager._rate_question("nonexistent", 3, session)
-        assert "error" in result
-        assert "not found" in result["error"].lower()
-
-    def test_all_reviewed_returns_done(self, manager):
+    async def test_all_reviewed_returns_done(self, manager):
         session = self._make_review_session()
         session.review_index = 3  # Past end
-        result = manager._get_next_question(session)
+        result = await manager._get_next_question(session)
         assert result["done"] is True
-        assert "All questions reviewed" in result["message"]
 
     @pytest.mark.asyncio
-    async def test_rate_clamps_values(self, manager):
+    async def test_missing_rating_defaults_to_three(self, manager):
+        """AnswerEvaluation constrains suggested_rating to 1..4, so the only value the
+        clamp has to cope with in practice is a missing one."""
         session = self._make_review_session()
-        with patch("services.voice_service.ReviewService") as MockReviewSvc:
-            mock_svc = MockReviewSvc.return_value
-            mock_svc.rate = AsyncMock(return_value=MagicMock(
-                next_due="2026-04-20", interval_days=1, state_label="learning",
-            ))
-
-            # Rating 0 should clamp to 1
-            result = await manager._rate_question("00000000-0000-0000-0000-000000000001", 0, session)
-            call_args = mock_svc.rate.call_args[0][0]
-            assert call_args.rating == 1
+        patcher, mock_svc = self._patch_review_service(suggested_rating=None)
+        try:
+            await manager._evaluate_answer(
+                "00000000-0000-0000-0000-000000000001", "an answer", session)
+        finally:
+            patcher.stop()
+        assert mock_svc.rate.call_args[0][0].rating == 3
 
     @pytest.mark.asyncio
-    async def test_rate_clamps_high_values(self, manager):
+    async def test_rating_stays_in_fsrs_range(self, manager):
         session = self._make_review_session()
-        with patch("services.voice_service.ReviewService") as MockReviewSvc:
-            mock_svc = MockReviewSvc.return_value
-            mock_svc.rate = AsyncMock(return_value=MagicMock(
-                next_due="2026-04-20", interval_days=1, state_label="learning",
-            ))
-            result = await manager._rate_question("00000000-0000-0000-0000-000000000001", 99, session)
-            call_args = mock_svc.rate.call_args[0][0]
-            assert call_args.rating == 4
+        patcher, mock_svc = self._patch_review_service(suggested_rating=99)
+        try:
+            await manager._evaluate_answer(
+                "00000000-0000-0000-0000-000000000001", "an answer", session)
+        finally:
+            patcher.stop()
+        assert mock_svc.rate.call_args[0][0].rating == 4
 
 
 # =========================================================================
@@ -296,7 +299,7 @@ class TestCaptureFlow:
 
     @pytest.mark.asyncio
     async def test_finish_capture_clears_buffer(self, manager):
-        session = VoiceSession(mode="capture")
+        session = UnifiedVoiceSession()
         session.transcript_buffer = "The mitochondria is the powerhouse of the cell"
 
         with patch("services.voice_service.CaptureService") as MockCaptureSvc:
@@ -314,17 +317,17 @@ class TestCaptureFlow:
 
     @pytest.mark.asyncio
     async def test_end_session_skips_if_already_captured(self, manager):
-        session = VoiceSession(mode="capture")
+        session = UnifiedVoiceSession()
         session.transcript_buffer = "leftover text"
         session.capture_processed = True
 
         result = await manager._end_session(session)
         assert result["ended"] is True
-        assert "capture_result" not in result  # Should NOT re-process
+        assert "final_capture" not in result  # Should NOT re-process
 
     @pytest.mark.asyncio
     async def test_end_session_processes_remaining_transcript(self, manager):
-        session = VoiceSession(mode="capture")
+        session = UnifiedVoiceSession()
         session.transcript_buffer = "unprocessed text"
         session.capture_processed = False
 
@@ -338,11 +341,11 @@ class TestCaptureFlow:
             ))
             result = await manager._end_session(session)
             assert result["ended"] is True
-            assert result["capture_result"]["facts_count"] == 1
+            assert result["final_capture"]["facts_count"] == 1
 
     @pytest.mark.asyncio
     async def test_finish_capture_empty_transcript(self, manager):
-        session = VoiceSession(mode="capture")
+        session = UnifiedVoiceSession()
         session.transcript_buffer = ""
         result = await manager._finish_capture(session, "")
         assert "error" in result
@@ -358,13 +361,13 @@ class TestSessionDuration:
 
     def test_session_started_at_uses_monotonic(self):
         before = time.monotonic()
-        session = VoiceSession()
+        session = UnifiedVoiceSession()
         after = time.monotonic()
         assert before <= session.started_at <= after
 
     @pytest.mark.asyncio
     async def test_end_session_duration_uses_monotonic(self, manager):
-        session = VoiceSession(mode="review")
+        session = UnifiedVoiceSession()
         session.started_at = time.monotonic() - 120  # 2 minutes ago
 
         result = await manager._end_session(session)
@@ -376,25 +379,13 @@ class TestSessionDuration:
 # 6. Teach Mode Tests
 # =========================================================================
 
+@pytest.mark.skip(
+    reason="teach-by-voice was dropped from the unified agent; _get_current_teach_chunk "
+           "no longer exists. Teaching is covered by the /api/teach HTTP endpoints."
+)
 class TestTeachMode:
-    def test_get_chunk_no_session(self, manager):
-        session = VoiceSession(mode="teach")
-        result = manager._get_current_teach_chunk(session)
-        assert "error" in result
-
-    def test_get_chunk_returns_data(self, manager):
-        session = VoiceSession(mode="teach")
-        session.teach_current_chunk = {
-            "chunk_title": "Introduction",
-            "chunk_content": "Content here",
-            "chunk_analogy": "Like a...",
-            "recall_question": "What is...?",
-        }
-        session.teach_chunk_index = 0
-        session.teach_total_chunks = 3
-        result = manager._get_current_teach_chunk(session)
-        assert result["chunk_title"] == "Introduction"
-        assert result["total_chunks"] == 3
+    def test_get_chunk_no_session(self):
+        pass
 
 
 # =========================================================================
@@ -406,7 +397,7 @@ class TestErrorSanitization:
 
     @pytest.mark.asyncio
     async def test_handle_function_call_sanitizes_errors(self, manager):
-        session = VoiceSession(mode="capture")
+        session = UnifiedVoiceSession()
         # search_knowledge will raise because mock pool isn't fully set up
         with patch.object(manager, "_dispatch", side_effect=RuntimeError("DB connection refused: password=xxx")):
             result = json.loads(await manager.handle_function_call(session, "search_knowledge", {"query": "test"}))

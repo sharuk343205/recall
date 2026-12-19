@@ -10,6 +10,8 @@ from openai import AsyncOpenAI
 
 from models.capture_models import ExtractedFacts, GeneratedQuestions, TechniqueSelection
 from models.review_models import AnswerEvaluation
+from models.loci_models import LociWalkthrough
+from models.teach_models import TeachPlan, TeachAnswerEvaluation
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +19,12 @@ PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 
 MODEL_NANO = "gpt-4.1-nano"
 MODEL_MINI = "gpt-4.1-mini"
+
+# The extraction prompt asks for at most this many facts, but a prompt is a request,
+# not a guarantee — a prompt-injected input can push the model far past it (observed:
+# 42 facts from one capture). Enforce it in code so a single capture can never
+# amplify into unbounded rows, embeddings and question-generation cost.
+MAX_FACTS_PER_CAPTURE = 7
 
 
 def _load_prompt(filename: str) -> str:
@@ -28,6 +36,14 @@ async def extract_facts(client: AsyncOpenAI, raw_text: str, why_it_matters: str 
     """
     Extract structured facts from raw text using LLM.
     Returns ExtractedFacts with topic and list of Fact objects.
+
+    Uses MINI rather than NANO deliberately. Extraction is the one call that reads
+    raw untrusted user text, so it is the app's prompt-injection boundary. Measured
+    over 12 trials on a known injection payload, nano obeyed the injected instruction
+    3 times (25%) while mini resisted every time. The cost delta is one call per
+    capture; the failure mode is fabricated "knowledge" written into the user's
+    permanent review queue. Downstream calls (questions, technique) still use NANO
+    because by then they only see facts that already passed this boundary.
     """
     system_prompt = _load_prompt("extraction.txt")
     user_message = f"<user_input>\n{raw_text}\n</user_input>"
@@ -35,14 +51,21 @@ async def extract_facts(client: AsyncOpenAI, raw_text: str, why_it_matters: str 
         user_message += f"\n\nContext (why this matters to me): <user_input>{why_it_matters}</user_input>"
 
     response = await client.responses.parse(
-        model=MODEL_NANO,
+        model=MODEL_MINI,
         instructions=system_prompt,
         input=user_message,
         text_format=ExtractedFacts,
         temperature=0.3,
         max_output_tokens=2000,
     )
-    return response.output_parsed
+    parsed = response.output_parsed
+    if parsed and len(parsed.facts) > MAX_FACTS_PER_CAPTURE:
+        logger.warning(
+            "Extraction returned %d facts, truncating to %d",
+            len(parsed.facts), MAX_FACTS_PER_CAPTURE,
+        )
+        parsed.facts = parsed.facts[:MAX_FACTS_PER_CAPTURE]
+    return parsed
 
 
 async def generate_questions(client: AsyncOpenAI, facts: list[dict]) -> GeneratedQuestions:
@@ -105,6 +128,119 @@ async def evaluate_answer(
         instructions=system_prompt,
         input=user_message,
         text_format=AnswerEvaluation,
+        temperature=0.2,
+        max_output_tokens=500,
+    )
+    return response.output_parsed
+
+
+async def generate_loci_walkthrough(
+    client: AsyncOpenAI,
+    items: list[str],
+    palace_theme: str | None = None,
+) -> LociWalkthrough:
+    """
+    Generate a Method of Loci walkthrough placing each item at a distinct location.
+    Returns LociWalkthrough with introduction, per-item locations, and conclusion.
+    """
+    system_prompt = _load_prompt("loci_walkthrough_generation.txt")
+    theme_line = palace_theme or "choose a familiar, everyday space"
+    user_message = (
+        f"Palace theme: <user_input>{theme_line}</user_input>\n"
+        f"Items to memorize, in order:\n"
+        + "\n".join(f"{i + 1}. <user_input>{item}</user_input>" for i, item in enumerate(items))
+        + f"\n\nCreate exactly {len(items)} locations, one per item, in the given order."
+    )
+
+    response = await client.responses.parse(
+        model=MODEL_MINI,
+        instructions=system_prompt,
+        input=user_message,
+        text_format=LociWalkthrough,
+        temperature=0.8,
+        max_output_tokens=4000,
+    )
+    return response.output_parsed
+
+
+async def evaluate_loci_recall(
+    client: AsyncOpenAI,
+    original_items: list[str],
+    recalled_items: list[str],
+    correct_count: int,
+    total: int,
+) -> str:
+    """
+    Generate encouraging feedback on a memory palace recall attempt.
+    Returns plain feedback text.
+    """
+    system_prompt = _load_prompt("loci_recall_evaluation.txt")
+    user_message = (
+        f"Original items in order:\n"
+        + "\n".join(f"{i + 1}. {item}" for i, item in enumerate(original_items))
+        + f"\n\nUser's recalled items in order:\n"
+        + ("\n".join(f"{i + 1}. <user_input>{item}</user_input>" for i, item in enumerate(recalled_items))
+           or "(nothing recalled)")
+        + f"\n\nScore: {correct_count} of {total} correct."
+    )
+
+    response = await client.responses.create(
+        model=MODEL_MINI,
+        instructions=system_prompt,
+        input=user_message,
+        temperature=0.6,
+        max_output_tokens=400,
+    )
+    return response.output_text.strip()
+
+
+async def generate_teach_plan(client: AsyncOpenAI, topic: str) -> TeachPlan:
+    """
+    Build a chunked teaching plan for a topic, each chunk ending in a recall question.
+    Returns TeachPlan with 3-5 chunks.
+    """
+    system_prompt = _load_prompt("teach_plan_generation.txt")
+    user_message = f"Topic to teach: <user_input>{topic}</user_input>"
+
+    response = await client.responses.parse(
+        model=MODEL_MINI,
+        instructions=system_prompt,
+        input=user_message,
+        text_format=TeachPlan,
+        temperature=0.5,
+        max_output_tokens=4000,
+    )
+    plan = response.output_parsed
+    # Keep chunk_index and total_chunks internally consistent regardless of what the
+    # model emitted — downstream code indexes chunks by position.
+    for i, chunk in enumerate(plan.chunks):
+        chunk.chunk_index = i
+    plan.total_chunks = len(plan.chunks)
+    return plan
+
+
+async def evaluate_teach_answer(
+    client: AsyncOpenAI,
+    recall_question: str,
+    chunk_content: str,
+    user_answer: str,
+) -> TeachAnswerEvaluation:
+    """
+    Evaluate a learner's answer to a teaching-session recall check.
+    Returns TeachAnswerEvaluation with score and feedback.
+    """
+    system_prompt = _load_prompt("teach_answer_evaluation.txt")
+    user_message = (
+        f"Chunk content the learner just read:\n{chunk_content}\n\n"
+        f"Recall question: {recall_question}\n"
+        f"Learner's answer: <user_input>{user_answer}</user_input>"
+    )
+
+    response = await client.responses.parse(
+        model=MODEL_MINI,
+        instructions=system_prompt,
+        input=user_message,
+        text_format=TeachAnswerEvaluation,
         temperature=0.2,
         max_output_tokens=500,
     )

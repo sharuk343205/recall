@@ -7,10 +7,21 @@ GET /{capture_id} → capture with facts and questions
 import uuid as uuid_module
 from fastapi import APIRouter, Request, HTTPException, Query, Depends
 from core.rate_limiter import rate_limit
-from models.capture_models import CaptureRequest, CaptureResponse, CaptureListItem, CaptureDetail, FactItem, QuestionItem
+from models.capture_models import (
+    CaptureRequest, CaptureResponse, CaptureListItem, CaptureDetail, FactItem, QuestionItem,
+    URLCaptureRequest, TagItem, TagUpdateRequest,
+)
 from services.capture_service import CaptureService
 
 router = APIRouter()
+
+
+def _parse_capture_id(capture_id: str) -> uuid_module.UUID:
+    """Validate a path capture_id, raising 422 on a malformed UUID."""
+    try:
+        return uuid_module.UUID(capture_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid capture ID format")
 
 
 @router.post("/", response_model=CaptureResponse, dependencies=[Depends(rate_limit(10))])
@@ -43,6 +54,88 @@ async def list_captures(
         )
         for r in rows
     ]
+
+
+@router.post("/url", response_model=CaptureResponse, dependencies=[Depends(rate_limit(5))])
+async def create_capture_from_url(body: URLCaptureRequest, request: Request):
+    """Fetch a URL, extract its readable text, and run it through the capture pipeline."""
+    from core.url_fetcher import fetch_url, extract_text_from_html
+
+    try:
+        html = await fetch_url(body.url)
+        title, text = extract_text_from_html(html)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    raw_text = f"{title}\n\n{text}" if title else text
+    service = CaptureService(
+        db_pool=request.app.state.db_pool,
+        openai_client=request.app.state.openai,
+        scheduler=request.app.state.scheduler,
+    )
+    return await service.process(CaptureRequest(
+        raw_text=raw_text[:50000],
+        source_type="url",
+        why_it_matters=body.why_it_matters,
+    ))
+
+
+# Declared before /{capture_id} so "tags" is not matched as a capture id.
+@router.get("/tags", response_model=list[TagItem])
+async def list_tags(request: Request):
+    """List every tag with the number of captures using it."""
+    async with request.app.state.db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT t.id::text AS id, t.name, COUNT(ct.capture_id) AS count
+            FROM tags t
+            LEFT JOIN capture_tags ct ON ct.tag_id = t.id
+            GROUP BY t.id, t.name
+            ORDER BY count DESC, t.name
+            """
+        )
+    return [TagItem(id=r["id"], name=r["name"], count=r["count"]) for r in rows]
+
+
+@router.put("/{capture_id}/tags", response_model=dict)
+async def update_capture_tags(capture_id: str, body: TagUpdateRequest, request: Request):
+    """Replace a capture's tags, creating any tag names that don't exist yet."""
+    cid = _parse_capture_id(capture_id)
+    names = [t.strip() for t in body.tags if t and t.strip()]
+
+    async with request.app.state.db_pool.acquire() as conn:
+        exists = await conn.fetchval("SELECT 1 FROM captures WHERE id = $1", cid)
+        if not exists:
+            raise HTTPException(status_code=404, detail="Capture not found")
+
+        async with conn.transaction():
+            await conn.execute("DELETE FROM capture_tags WHERE capture_id = $1", cid)
+            for name in names:
+                tag_id = await conn.fetchval(
+                    """
+                    INSERT INTO tags (name) VALUES ($1)
+                    ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+                    RETURNING id
+                    """,
+                    name,
+                )
+                await conn.execute(
+                    "INSERT INTO capture_tags (capture_id, tag_id) VALUES ($1, $2) "
+                    "ON CONFLICT DO NOTHING",
+                    cid, tag_id,
+                )
+    return {"tags": names}
+
+
+@router.delete("/{capture_id}", response_model=dict)
+async def delete_capture(capture_id: str, request: Request):
+    """Delete a capture. Extracted points, questions, and tag links cascade."""
+    cid = _parse_capture_id(capture_id)
+    async with request.app.state.db_pool.acquire() as conn:
+        result = await conn.execute("DELETE FROM captures WHERE id = $1", cid)
+    if result == "DELETE 0":
+        raise HTTPException(status_code=404, detail="Capture not found")
+    return {"ok": True}
 
 
 @router.get("/{capture_id}", response_model=CaptureDetail)

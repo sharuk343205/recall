@@ -6,6 +6,7 @@ import { PageHeader } from "@/components/shared/PageHeader";
 import { SkeletonCard } from "@/components/shared/SkeletonCard";
 import { ErrorState } from "@/components/shared/ErrorState";
 import { EmptyState } from "@/components/shared/EmptyState";
+import { GraphBoundary } from "@/components/graph/GraphBoundary";
 import { getGraphData } from "@/lib/api";
 import type { GraphDataResponse } from "@/types/graph";
 
@@ -84,12 +85,14 @@ export default function GraphPage() {
         </div>
 
         <div className="lg:col-span-3 relative">
-          <GraphView
-            nodes={graphData.nodes}
-            edges={graphData.edges}
-            onNodeClick={setSelectedNodeId}
-            selectedNodeId={selectedNodeId}
-          />
+          <GraphBoundary>
+            <GraphView
+              nodes={graphData.nodes}
+              edges={graphData.edges}
+              onNodeClick={setSelectedNodeId}
+              selectedNodeId={selectedNodeId}
+            />
+          </GraphBoundary>
           <NodeDetail nodeId={selectedNodeId} onClose={() => setSelectedNodeId(null)} />
         </div>
       </div>

@@ -357,6 +357,8 @@ async def test_s4_1_finish_capture_stores_and_sets_state():
 
     with patch("services.voice_service.CaptureService") as MockCS:
         MockCS.return_value.process = AsyncMock(return_value=mock_resp)
+        # The server stores the real transcript, so the session must carry one.
+        s.transcript_buffer = "Embeddings are vectors created by neural networks."
         r = json.loads(await m.handle_function_call(s, "finish_capture", {
             "final_transcript": "Embeddings are vectors created by neural networks."
         }))
@@ -424,6 +426,7 @@ async def test_s5_full_teach_capture_review():
 
     with patch("services.voice_service.CaptureService") as MockCS:
         MockCS.return_value.process = AsyncMock(return_value=mock_resp)
+        s.transcript_buffer = "Embeddings map words to vectors. Similar words have similar vectors."
         fc = json.loads(await m.handle_function_call(s, "finish_capture", {
             "final_transcript": "Embeddings map words to vectors. Similar words have similar vectors.",
         }))
@@ -654,6 +657,7 @@ async def test_s10_1_review_then_capture_then_review_recent():
 
     with patch("services.voice_service.CaptureService") as MockCS:
         MockCS.return_value.process = AsyncMock(return_value=mock_resp)
+        s.transcript_buffer = "New knowledge about transformers"
         fc = json.loads(await m.handle_function_call(s, "finish_capture", {
             "final_transcript": "New knowledge about transformers",
         }))
@@ -897,6 +901,7 @@ async def test_s11_3_capture_allowed_after_review():
 
     with patch("services.voice_service.CaptureService") as MockCS:
         MockCS.return_value.process = AsyncMock(return_value=mock_resp)
+        s.transcript_buffer = "Some knowledge to capture."
         r = json.loads(await m.handle_function_call(s, "finish_capture", {
             "final_transcript": "Some knowledge to capture.",
         }))

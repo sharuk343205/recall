@@ -316,15 +316,15 @@ export async function getAnalytics(): Promise<AnalyticsResponse> {
 }
 
 export async function getRetentionCurve(weeks: number = 12): Promise<RetentionCurveResponse> {
-  return request<RetentionCurveResponse>(`/api/stats/analytics/retention?weeks=${weeks}`);
+  return request<RetentionCurveResponse>(`/api/stats/retention-curve?weeks=${weeks}`);
 }
 
 export async function getWeakAreas(limit: number = 10): Promise<WeakAreasResponse> {
-  return request<WeakAreasResponse>(`/api/stats/analytics/weak-areas?limit=${limit}`);
+  return request<WeakAreasResponse>(`/api/stats/weak-areas?limit=${limit}`);
 }
 
 export async function getActivity(days: number = 90): Promise<ActivityResponse> {
-  return request<ActivityResponse>(`/api/stats/analytics/activity?days=${days}`);
+  return request<ActivityResponse>(`/api/stats/activity?days=${days}`);
 }
 
 // Question Bank
@@ -337,7 +337,7 @@ export async function listQuestions(params: {
   Object.entries(params).forEach(([k, v]) => {
     if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
   });
-  return request<QuestionListResponse>(`/api/questions?${qs.toString()}`);
+  return request<QuestionListResponse>(`/api/questions/?${qs.toString()}`);
 }
 
 export async function getQuestionDetail(id: string): Promise<QuestionDetail> {

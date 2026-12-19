@@ -1,5 +1,5 @@
 """Pydantic models for capture endpoints and LLM structured outputs."""
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import Literal
 from models.common import ContentType, QuestionType, TechniqueType
 
@@ -8,8 +8,32 @@ from models.common import ContentType, QuestionType, TechniqueType
 
 class CaptureRequest(BaseModel):
     raw_text: str = Field(..., min_length=1, max_length=50000)
-    source_type: Literal["text", "voice", "url"] = "text"
+    source_type: Literal["text", "voice", "url", "reflection"] = "text"
     why_it_matters: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("raw_text")
+    @classmethod
+    def _reject_blank(cls, v: str) -> str:
+        # min_length alone passes "   \n\t  ", which then strips to empty and burns
+        # an LLM call on nothing. Validate the stripped value instead.
+        if not v.strip():
+            raise ValueError("raw_text must contain non-whitespace characters")
+        return v
+
+
+class URLCaptureRequest(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2000)
+    why_it_matters: str | None = Field(default=None, max_length=1000)
+
+
+class TagItem(BaseModel):
+    id: str
+    name: str
+    count: int
+
+
+class TagUpdateRequest(BaseModel):
+    tags: list[str] = Field(default_factory=list, max_length=20)
 
 
 class CaptureResponse(BaseModel):

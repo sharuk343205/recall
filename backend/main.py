@@ -110,7 +110,7 @@ app.include_router(notifications.router, prefix="/api/notifications", tags=["not
 app.include_router(reflections.router, prefix="/api/reflections", tags=["reflections"])
 app.include_router(teach.router, prefix="/api/teach", tags=["teach"])
 app.include_router(gym.router, prefix="/api/gym", tags=["gym"])
-app.include_router(voice_ws.router, tags=["voice-ws"])
+app.include_router(voice_ws.router, prefix="/ws", tags=["voice-ws"])
 
 
 # TODO: Mount routers in later steps

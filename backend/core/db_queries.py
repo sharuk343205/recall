@@ -11,6 +11,15 @@ import asyncpg
 PoolOrConn = Union[asyncpg.Pool, asyncpg.Connection]
 
 
+def _uid(value: Any) -> uuid.UUID:
+    """
+    Coerce an id to a UUID for query binding.
+    Accepts either a string or an already-parsed UUID — Pydantic models that declare
+    a field as uuid.UUID hand us the latter, and uuid.UUID() rejects its own type.
+    """
+    return value if isinstance(value, uuid.UUID) else uuid.UUID(value)
+
+
 async def _acquire(pool_or_conn: PoolOrConn):
     """Context manager that acquires a connection from a pool, or yields the connection directly."""
     if isinstance(pool_or_conn, asyncpg.Pool):
@@ -42,7 +51,7 @@ async def insert_capture(
             INSERT INTO captures (id, raw_text, source_type, why_it_matters)
             VALUES ($1, $2, $3, $4)
             """,
-            uuid.UUID(capture_id), raw_text, source_type, why_it_matters,
+            _uid(capture_id), raw_text, source_type, why_it_matters,
         )
     return capture_id
 
@@ -61,7 +70,7 @@ async def insert_extracted_point(
             INSERT INTO extracted_points (id, capture_id, content, content_type)
             VALUES ($1, $2, $3, $4)
             """,
-            uuid.UUID(point_id), uuid.UUID(capture_id), content, content_type,
+            _uid(point_id), _uid(capture_id), content, content_type,
         )
     return point_id
 
@@ -90,8 +99,8 @@ async def insert_question(
             )
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
             """,
-            uuid.UUID(question_id),
-            uuid.UUID(extracted_point_id),
+            _uid(question_id),
+            _uid(extracted_point_id),
             question_text,
             answer_text,
             question_type,
@@ -164,7 +173,7 @@ async def get_question_by_id(pool: asyncpg.Pool, question_id: str) -> dict | Non
             FROM questions
             WHERE id = $1
             """,
-            uuid.UUID(question_id),
+            _uid(question_id),
         )
     return dict(row) if row else None
 
@@ -180,7 +189,7 @@ async def get_question_for_update(conn: asyncpg.Connection, question_id: str) ->
         WHERE id = $1
         FOR UPDATE
         """,
-        uuid.UUID(question_id),
+        _uid(question_id),
     )
     return dict(row) if row else None
 
@@ -199,7 +208,7 @@ async def update_question_fsrs_state(
                 step = $5, state = $6, last_review = $7
             WHERE id = $1
             """,
-            uuid.UUID(question_id),
+            _uid(question_id),
             fsrs_state["due"],
             fsrs_state["stability"],
             fsrs_state["difficulty"],
@@ -230,7 +239,7 @@ async def insert_review_log(
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
             """,
             uuid.uuid4(),
-            uuid.UUID(question_id),
+            _uid(question_id),
             rating,
             old_state,
             old_stability,
@@ -325,7 +334,7 @@ async def list_captures(pool: asyncpg.Pool, limit: int = 20, offset: int = 0) ->
 
 async def get_capture_detail(pool: asyncpg.Pool, capture_id: str) -> dict | None:
     """Get a capture with its extracted facts and questions."""
-    uid = uuid.UUID(capture_id)
+    uid = _uid(capture_id)
     async with pool.acquire() as conn:
         capture = await conn.fetchrow(
             "SELECT id, raw_text, source_type, why_it_matters, created_at FROM captures WHERE id = $1",
@@ -383,7 +392,7 @@ async def update_point_embedding(
         await conn.execute(
             "UPDATE extracted_points SET embedding = $1::text::vector WHERE id = $2",
             vec_str,
-            uuid.UUID(point_id),
+            _uid(point_id),
         )
 
 
@@ -534,7 +543,7 @@ def _build_question_filters(
 
     if capture_id:
         conditions.append(f"ep.capture_id = ${idx}")
-        params.append(uuid.UUID(capture_id))
+        params.append(_uid(capture_id))
         idx += 1
 
     if tag:
@@ -622,7 +631,7 @@ async def count_questions(
 
 async def get_question_detail(pool: asyncpg.Pool, question_id: str) -> dict | None:
     """Get a single question with full stats, review logs, and capture info."""
-    uid = uuid.UUID(question_id)
+    uid = _uid(question_id)
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
@@ -678,7 +687,7 @@ async def update_question_fields(
         return await get_question_by_id(pool, question_id)
 
     set_parts = []
-    params = [uuid.UUID(question_id)]
+    params = [_uid(question_id)]
     for i, (col, val) in enumerate(filtered.items(), start=2):
         set_parts.append(f"{col} = ${i}")
         params.append(val)
@@ -701,14 +710,14 @@ async def delete_question(pool: asyncpg.Pool, question_id: str) -> bool:
     async with pool.acquire() as conn:
         result = await conn.execute(
             "DELETE FROM questions WHERE id = $1",
-            uuid.UUID(question_id),
+            _uid(question_id),
         )
     return result == "DELETE 1"
 
 
 async def bulk_delete_questions(pool: asyncpg.Pool, question_ids: list[str]) -> int:
     """Delete multiple questions. Returns count of deleted rows."""
-    uuids = [uuid.UUID(qid) for qid in question_ids]
+    uuids = [_uid(qid) for qid in question_ids]
     async with pool.acquire() as conn:
         result = await conn.execute(
             "DELETE FROM questions WHERE id = ANY($1::uuid[])",
@@ -726,7 +735,7 @@ async def reschedule_question(
     step: int | None = None,
 ) -> dict | None:
     """Update FSRS scheduling fields for manual reschedule. Returns updated row."""
-    uid = uuid.UUID(question_id)
+    uid = _uid(question_id)
     async with pool.acquire() as conn:
         if state is not None and step is not None:
             row = await conn.fetchrow(
@@ -823,7 +832,7 @@ async def set_capture_tags(
     Returns the final list of tag names.
     """
     async with await _acquire(pool_or_conn) as conn:
-        uid = uuid.UUID(capture_id)
+        uid = _uid(capture_id)
 
         # Remove existing tags for this capture
         await conn.execute(
@@ -1043,7 +1052,7 @@ async def insert_reflection(pool_or_conn: PoolOrConn, content: str) -> str:
     async with await _acquire(pool_or_conn) as conn:
         await conn.execute(
             "INSERT INTO reflections (id, content) VALUES ($1, $2)",
-            uuid.UUID(reflection_id), content,
+            _uid(reflection_id), content,
         )
     return reflection_id
 
@@ -1055,7 +1064,7 @@ async def update_reflection_capture(
     async with await _acquire(pool_or_conn) as conn:
         await conn.execute(
             "UPDATE reflections SET capture_id = $1 WHERE id = $2",
-            uuid.UUID(capture_id), uuid.UUID(reflection_id),
+            _uid(capture_id), _uid(reflection_id),
         )
 
 
@@ -1113,7 +1122,7 @@ async def insert_teach_session(pool_or_conn: PoolOrConn, topic: str, plan_json: 
     async with await _acquire(pool_or_conn) as conn:
         await conn.execute(
             "INSERT INTO teach_sessions (id, topic, plan_json) VALUES ($1, $2, $3::jsonb)",
-            uuid.UUID(session_id), topic, _json.dumps(plan_json),
+            _uid(session_id), topic, _json.dumps(plan_json),
         )
     return session_id
 
@@ -1123,7 +1132,7 @@ async def get_teach_session(pool_or_conn: PoolOrConn, session_id: str):
     async with await _acquire(pool_or_conn) as conn:
         return await conn.fetchrow(
             "SELECT id, topic, plan_json, current_chunk, status, capture_id, created_at FROM teach_sessions WHERE id = $1",
-            uuid.UUID(session_id),
+            _uid(session_id),
         )
 
 
@@ -1131,7 +1140,7 @@ async def get_teach_session_for_update(conn: asyncpg.Connection, session_id: str
     """Get a teach session with FOR UPDATE lock (use inside a transaction)."""
     return await conn.fetchrow(
         "SELECT id, topic, plan_json, current_chunk, status, capture_id, created_at FROM teach_sessions WHERE id = $1 FOR UPDATE",
-        uuid.UUID(session_id),
+        _uid(session_id),
     )
 
 
@@ -1139,7 +1148,7 @@ async def update_teach_session_chunk(conn: asyncpg.Connection, session_id: str, 
     """Advance a teach session to a new chunk index."""
     await conn.execute(
         "UPDATE teach_sessions SET current_chunk = $2, updated_at = NOW() WHERE id = $1",
-        uuid.UUID(session_id), chunk_index,
+        _uid(session_id), chunk_index,
     )
 
 
@@ -1147,7 +1156,7 @@ async def complete_teach_session(conn: asyncpg.Connection, session_id: str, capt
     """Mark a teach session as complete."""
     await conn.execute(
         "UPDATE teach_sessions SET status = 'complete', capture_id = $2, updated_at = NOW() WHERE id = $1",
-        uuid.UUID(session_id), uuid.UUID(capture_id) if capture_id else None,
+        _uid(session_id), _uid(capture_id) if capture_id else None,
     )
 
 
@@ -1175,7 +1184,7 @@ async def insert_gym_session(
             VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
             RETURNING created_at
             """,
-            uuid.UUID(session_id), exercise, score, max_score, level,
+            _uid(session_id), exercise, score, max_score, level,
             duration_seconds, _json.dumps(detail) if detail is not None else None,
         )
     return session_id, row["created_at"]

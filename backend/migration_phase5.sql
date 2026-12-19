@@ -39,7 +39,11 @@ CREATE TABLE IF NOT EXISTS loci_sessions (
 
 -- Indexes
 CREATE INDEX IF NOT EXISTS idx_loci_sessions_created ON loci_sessions (created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_review_logs_date ON review_logs (reviewed_at::date);
+-- Expression indexes need the expression in its own parentheses, and the expression
+-- must be IMMUTABLE. reviewed_at is timestamptz, so a bare ::date depends on the
+-- session TimeZone and is only STABLE — pin it to UTC to make it indexable.
+CREATE INDEX IF NOT EXISTS idx_review_logs_date
+    ON review_logs (((reviewed_at AT TIME ZONE 'UTC')::date));
 CREATE INDEX IF NOT EXISTS idx_questions_state ON questions (state);
 CREATE INDEX IF NOT EXISTS idx_extracted_points_embedding_not_null
     ON extracted_points (id) WHERE embedding IS NOT NULL;

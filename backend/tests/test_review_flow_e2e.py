@@ -72,6 +72,18 @@ def make_evaluate_response(correct: bool) -> EvaluateResponse:
 
 # --- Tests ---
 
+async def _started_review_session() -> UnifiedVoiceSession:
+    """Build a session that has already started a review, for tests that need one."""
+    mgr = make_manager()
+    session = UnifiedVoiceSession()
+    with patch("services.voice_service.ReviewService") as MockRS:
+        MockRS.return_value.get_due = AsyncMock(return_value=DueResponse(
+            questions=FAKE_QUESTIONS, total_due=3
+        ))
+        await mgr.handle_function_call(session, "start_review_session", {"recent_only": False})
+    return session
+
+
 async def test_start_review_returns_first_question():
     """start_review_session should return first question with instruction."""
     mgr = make_manager()
@@ -98,8 +110,12 @@ async def test_start_review_returns_first_question():
     return session
 
 
-async def test_start_review_again_doesnt_reset(session: UnifiedVoiceSession):
+async def test_start_review_again_doesnt_reset(session: UnifiedVoiceSession | None = None):
     """Calling start_review_session again mid-review should NOT reset the queue."""
+    # Defaulted so pytest can collect this standalone; main() still chains the
+    # session through from the previous test when run as a script.
+    if session is None:
+        session = await _started_review_session()
     mgr = make_manager()
     # Advance index to simulate progress
     session.review_index = 1

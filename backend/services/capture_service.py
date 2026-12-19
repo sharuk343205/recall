@@ -12,7 +12,9 @@ import asyncpg
 from core import llm
 from core.embedder import embed_texts
 from core.fsrs_engine import create_new_card, card_to_db_dict
-from core.db_queries import insert_capture, insert_extracted_point, insert_question, update_point_embedding
+from core.db_queries import (
+    insert_capture, insert_extracted_point, insert_question, update_point_embedding, _uid,
+)
 from models.capture_models import CaptureRequest, CaptureResponse
 
 logger = logging.getLogger(__name__)
@@ -24,9 +26,20 @@ class CaptureService:
         self.openai = openai_client
         self.scheduler = scheduler
 
-    async def process(self, request: CaptureRequest) -> CaptureResponse:
+    async def process(
+        self,
+        request: CaptureRequest,
+        existing_capture_id: str | None = None,
+    ) -> CaptureResponse:
         """
-        Full capture pipeline:
+        Full capture pipeline.
+
+        `existing_capture_id` folds this text into a capture that already exists rather
+        than creating a new row: the raw text is appended and the newly extracted facts
+        and questions attach to the same capture. The voice agent calls finish_capture
+        repeatedly while the user is still talking, and without this one spoken thought
+        lands as several disconnected captures.
+
         1. LLM extract facts (before any DB writes — prevents orphans)
         2. All DB writes in a single transaction
         3. LLM generate questions + technique (parallel)
@@ -94,10 +107,22 @@ class CaptureService:
         # Step 3: All DB writes in a single transaction
         async with self.db_pool.acquire() as conn:
             async with conn.transaction():
-                capture_id = await insert_capture(
-                    conn, raw_text, request.source_type, why_it_matters,
-                )
-                logger.info(f"Capture stored: {capture_id}")
+                if existing_capture_id:
+                    capture_id = existing_capture_id
+                    await conn.execute(
+                        """
+                        UPDATE captures
+                        SET raw_text = left(raw_text || ' ' || $2, 50000)
+                        WHERE id = $1
+                        """,
+                        _uid(capture_id), raw_text,
+                    )
+                    logger.info(f"Capture {capture_id} extended with follow-on speech")
+                else:
+                    capture_id = await insert_capture(
+                        conn, raw_text, request.source_type, why_it_matters,
+                    )
+                    logger.info(f"Capture stored: {capture_id}")
 
                 point_ids = []
                 for fact in extracted.facts:
