@@ -3,10 +3,10 @@ Notification service - push subscription management and sending.
 """
 import asyncio
 import logging
-from datetime import datetime, timezone
 import asyncpg
 
-from core.push import send_push_notification, ensure_vapid_keys
+from config import settings as app_settings
+from core.push import SubscriptionGone, send_push_notification
 from models.notification_models import PushSubscription, NotificationSettings
 
 logger = logging.getLogger(__name__)
@@ -92,100 +92,63 @@ class NotificationService:
             )
             return count > 0
 
+    async def _send_to_all(self, title: str, body: str, url: str = "/review") -> int:
+        """Send to every subscription. Returns how many got it."""
+        async with self.db_pool.acquire() as conn:
+            rows = await conn.fetch("SELECT * FROM notification_subscriptions")
+        sent = 0
+        for row in rows:
+            info = {
+                "endpoint": row["endpoint"],
+                "keys": {"p256dh": row["p256dh_key"], "auth": row["auth_key"]},
+            }
+            try:
+                sent += await asyncio.to_thread(send_push_notification, info, title, body, url)
+            except SubscriptionGone:
+                logger.info("Removing an expired push subscription")
+                await self.unsubscribe(row["endpoint"])
+        return sent
+
     async def send_test_notification(self) -> int:
         """Send a test notification to all subscriptions. Returns count sent."""
-        async with self.db_pool.acquire() as conn:
-            rows = await conn.fetch("SELECT * FROM notification_subscriptions")
-        
-        if not rows:
-            return 0
-        
-        sent_count = 0
-        for row in rows:
-            subscription_info = {
-                "endpoint": row["endpoint"],
-                "keys": {
-                    "p256dh": row["p256dh_key"],
-                    "auth": row["auth_key"]
-                }
-            }
-            
-            success = send_push_notification(
-                subscription_info,
-                "ReCall Test",
-                "This is a test notification from ReCall!",
-                "/review"
-            )
-            
-            if success:
-                sent_count += 1
-            else:
-                # If send failed with 410, delete the subscription
-                logger.info(f"Deleting failed subscription: {row['endpoint']}")
-                await self.unsubscribe(row["endpoint"])
-        
-        return sent_count
+        return await self._send_to_all("ReCall Test", "Notifications are working.")
 
-    async def send_review_reminder(self, due_count: int) -> int:
-        """Send review reminder to all subscriptions. Returns count sent."""
-        async with self.db_pool.acquire() as conn:
-            rows = await conn.fetch("SELECT * FROM notification_subscriptions")
-        
-        if not rows:
-            return 0
-        
-        body = f"You have {due_count} item{'s' if due_count != 1 else ''} to review."
-        sent_count = 0
-        
-        for row in rows:
-            subscription_info = {
-                "endpoint": row["endpoint"],
-                "keys": {
-                    "p256dh": row["p256dh_key"],
-                    "auth": row["auth_key"]
-                }
-            }
-            
-            success = send_push_notification(
-                subscription_info,
-                "ReCall Reminder",
-                body,
-                "/review"
-            )
-            
-            if success:
-                sent_count += 1
-            else:
-                # Clean up failed subscriptions
-                await self.unsubscribe(row["endpoint"])
-        
-        return sent_count
-
-    async def update_last_sent(self) -> None:
-        """Update the last_sent_at timestamp."""
-        async with self.db_pool.acquire() as conn:
-            await conn.execute(
-                """
-                UPDATE notification_settings
-                SET last_sent_at = NOW()
-                WHERE id IN (SELECT id FROM notification_settings LIMIT 1)
-                """
-            )
-
-    async def atomic_check_and_mark_sent(self) -> bool:
+    async def send_due_reminder(self) -> int:
         """
-        Atomically check if notification can be sent and mark as sent.
-        Returns True if notification should be sent, False if already sent today.
-        This prevents race conditions in multi-instance deployments.
+        Send today's reminder if it is time: enabled, past the chosen local time, not
+        sent yet today, something is due and nothing has been reviewed today.
+        Called every minute by the background worker.
         """
+        if not (app_settings.VAPID_PRIVATE_KEY and app_settings.VAPID_PUBLIC_KEY):
+            return 0
         async with self.db_pool.acquire() as conn:
-            result = await conn.fetchrow(
+            # Claiming the day and checking the time happen in one statement, so two
+            # workers can never both send.
+            claimed = await conn.fetchval(
                 """
-                UPDATE notification_settings
-                SET last_sent_at = NOW()
-                WHERE (last_sent_at IS NULL OR last_sent_at::date < CURRENT_DATE)
-                  AND id = (SELECT id FROM notification_settings ORDER BY id LIMIT 1)
-                RETURNING id
+                UPDATE notification_settings SET last_sent_at = NOW()
+                WHERE enabled
+                  AND EXISTS (SELECT 1 FROM notification_subscriptions)
+                  AND timezone IN (SELECT name FROM pg_timezone_names)
+                  AND to_char(NOW() AT TIME ZONE timezone, 'HH24:MI') >= review_reminder_time
+                  AND (last_sent_at IS NULL
+                       OR (last_sent_at AT TIME ZONE timezone)::date < (NOW() AT TIME ZONE timezone)::date)
+                RETURNING timezone
                 """
             )
-            return result is not None
+            if not claimed:
+                return 0
+            due = await conn.fetchval("SELECT COUNT(*) FROM active_questions WHERE due <= NOW()")
+            reviewed = await conn.fetchval(
+                """
+                SELECT EXISTS (SELECT 1 FROM review_logs
+                WHERE (reviewed_at AT TIME ZONE $1)::date = (NOW() AT TIME ZONE $1)::date)
+                """,
+                claimed,
+            )
+        if not due or reviewed:
+            return 0
+        cards = f"{due} question{'s are' if due != 1 else ' is'} ready"
+        return await self._send_to_all(
+            "Five minutes for your memory", f"{cards}. Start today's session.", "/review?daily=1",
+        )

@@ -4,7 +4,8 @@ from openai import AsyncOpenAI
 import asyncpg
 
 from core.embedder import embed_text
-from core.db_queries import search_similar_points, search_points_hybrid
+from core.db_queries import search_memory
+from core.text_chunks import normalise
 from core.reranker import maybe_rerank
 from core import llm
 from config import settings
@@ -72,30 +73,25 @@ class KnowledgeService:
         limit: int,
         min_similarity: float,
     ) -> list[dict]:
-        """Hybrid retrieval with a vector-only fallback.
-
-        Falls back to pure vector search if hybrid isn't enabled, or if the `fts`
-        column hasn't been migrated yet (so an un-migrated DB still works)."""
-        if settings.SEARCH_HYBRID:
-            # Pull a wider pool when reranking so the reranker has candidates to sort.
-            fetch = settings.SEARCH_CANDIDATE_POOL if settings.COHERE_API_KEY else limit
-            try:
-                return await search_points_hybrid(
-                    self.db_pool, query_embedding, query,
-                    fetch=fetch,
-                    candidate_pool=settings.SEARCH_CANDIDATE_POOL,
-                    rrf_k=settings.SEARCH_RRF_K,
-                )
-            except asyncpg.UndefinedColumnError:
-                logger.warning(
-                    "extracted_points.fts missing — falling back to vector-only search. "
-                    "Run migration_add_fts.py (or apply schema.sql) to enable hybrid search."
-                )
-
-        return await search_similar_points(
-            self.db_pool, query_embedding,
-            limit=limit, min_similarity=min_similarity,
+        # Pull a wider pool when reranking so the reranker has candidates to sort.
+        fetch = settings.SEARCH_CANDIDATE_POOL if settings.COHERE_API_KEY else limit * 2
+        results = await search_memory(
+            self.db_pool, query_embedding, query,
+            limit=fetch,
+            min_similarity=min_similarity,
+            candidate_pool=settings.SEARCH_CANDIDATE_POOL,
+            rrf_k=settings.SEARCH_RRF_K,
+            hybrid=settings.SEARCH_HYBRID,
         )
+        # A short note and the single fact taken from it say the same thing twice.
+        seen: set[str] = set()
+        unique = []
+        for r in results:
+            key = normalise(r["content"])
+            if key not in seen:
+                seen.add(key)
+                unique.append(r)
+        return unique
 
 
 def _build_context(

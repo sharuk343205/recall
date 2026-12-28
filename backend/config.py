@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str
     
     # LLM models. Vendors retire models, so these live in config, not in code.
-    # FAST: question generation and technique selection. MAIN: everything else.
+    # FAST: writing and checking questions. MAIN: everything else.
     LLM_MODEL_MAIN: str = "gpt-6-luna"
     LLM_MODEL_FAST: str = "gpt-6-luna"
     # The API accepts `temperature` only when effort is "none" (see core/llm.py).
@@ -27,7 +27,7 @@ class Settings(BaseSettings):
 
     # Search defaults
     SEARCH_DEFAULT_LIMIT: int = 5
-    SEARCH_MIN_SIMILARITY: float = 0.3
+    SEARCH_MIN_SIMILARITY: float = 0.25
     SEARCH_MAX_CONTEXT_TOKENS: int = 3000
     # Hybrid search: fuse vector + keyword (Postgres FTS) via Reciprocal Rank Fusion.
     SEARCH_HYBRID: bool = True
@@ -59,8 +59,24 @@ class Settings(BaseSettings):
     # Authentication (single-user MVP)
     API_KEY: str = ""  # If empty, auth is disabled (development mode)
 
+    # Your time zone, e.g. "Europe/London". Decides when a day starts for streaks,
+    # reflections and the nightly tidy-up. Empty = the database server's time zone.
+    TIMEZONE: str = ""
+
+    # Web addresses the browser UI may call this API from, comma-separated.
+    ALLOWED_ORIGINS: str = "http://localhost:3000,http://localhost:3001"
+
+    # Apply database migrations and run the background worker (retries, reminders,
+    # nightly tidy-up) when the API starts.
+    MIGRATE_ON_START: bool = True
+    BACKGROUND_JOBS: bool = True
+
     # App
     ENV: str = "development"
+
+    @property
+    def allowed_origins(self) -> list[str]:
+        return [o.strip() for o in self.ALLOWED_ORIGINS.split(",") if o.strip()]
     
     model_config = SettingsConfigDict(
         env_file=".env",

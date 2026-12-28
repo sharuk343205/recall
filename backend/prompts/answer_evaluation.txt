@@ -24,4 +24,9 @@ Rules:
 - Provide brief, specific feedback: what was correct, what was missing
 - Be encouraging but honest
 - If the answer is vague but directionally correct, score as PARTIAL
-- Suggest rating 4 (Easy) only if the answer is perfect and detailed
+- Judge what was asked, not how much was written. A short answer that names the key point is CORRECT;
+  never mark it down for leaving out details the question did not ask for.
+- Suggest rating 4 (Easy) only if the answer is complete and precise; otherwise a correct answer is 3
+- nudge: when the score is PARTIAL or WRONG, one short clue (max 20 words) that points towards the
+  missing part so the learner can try again. It must NOT contain the answer or any key term from it.
+  Null when the answer is correct.

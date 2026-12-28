@@ -3,7 +3,9 @@ FSRS engine wrapper.
 Handles Card ↔ DB row serialization and review_card operations.
 Uses py-fsrs (FSRS-6, 21 parameters).
 """
-from datetime import datetime, timezone
+import json
+
+import asyncpg
 from fsrs import Scheduler, Card, Rating, State, ReviewLog
 
 
@@ -21,6 +23,22 @@ STATE_LABELS = {
     State.Review: "Review",
     State.Relearning: "Relearning",
 }
+
+
+def build_scheduler(desired_retention: float = 0.9, parameters: list[float] | None = None) -> Scheduler:
+    """A scheduler for the given target retention and (optionally) personal parameters."""
+    options = {"parameters": parameters} if parameters else {}
+    return Scheduler(desired_retention=desired_retention, **options)
+
+
+async def load_scheduler(pool: asyncpg.Pool) -> Scheduler:
+    """Build the scheduler from the saved learning settings."""
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT desired_retention, fsrs_parameters FROM learning_settings")
+    return build_scheduler(
+        row["desired_retention"],
+        json.loads(row["fsrs_parameters"]) if row["fsrs_parameters"] else None,
+    )
 
 
 def create_new_card() -> Card:
@@ -72,6 +90,13 @@ def review_card(scheduler: Scheduler, card: Card, rating: int) -> tuple[Card, Re
     fsrs_rating = RATING_MAP[rating]
     updated_card, review_log = scheduler.review_card(card, fsrs_rating)
     return updated_card, review_log
+
+
+def recall_chance(scheduler: Scheduler, row: dict) -> float:
+    """Estimated chance (0-1) that this card would be recalled right now. New cards: 0."""
+    if row["last_review"] is None or not row["stability"]:
+        return 0.0
+    return scheduler.get_card_retrievability(card_from_db_row(row))
 
 
 def get_scheduled_days(card: Card) -> float:

@@ -114,7 +114,7 @@ class TeachService:
             capture_service = CaptureService(self.db_pool, self.openai, self.scheduler)
             capture_request = CaptureRequest(
                 raw_text=all_content[:50000],
-                source_type="text",
+                source_type="teach",
                 why_it_matters=None,
             )
 
@@ -133,7 +133,9 @@ class TeachService:
 
             summary = f"Great job! You've completed the lesson on '{plan_data['topic']}'. "
             summary += f"We covered {len(chunks)} concepts. "
-            if capture_id:
+            if capture_id and capture_result.status != "complete":
+                summary += capture_result.message or ""
+            elif capture_id:
                 summary += "Your learning has been captured and review questions have been scheduled."
 
             return TeachRespondResponse(

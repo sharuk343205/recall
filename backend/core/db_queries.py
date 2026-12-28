@@ -3,7 +3,7 @@ All raw SQL queries using asyncpg.
 Parameterized queries only — no string concatenation.
 """
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
 from typing import Any, Union
 import asyncpg
 
@@ -42,16 +42,22 @@ async def insert_capture(
     raw_text: str,
     source_type: str,
     why_it_matters: str | None,
+    source_url: str | None = None,
+    lease: timedelta = timedelta(minutes=5),
 ) -> str:
-    """Insert a raw capture and return its UUID."""
+    """
+    Insert a raw capture, marked as being processed, and return its UUID.
+    If nothing finishes it before `lease` runs out, the background worker takes over.
+    """
     capture_id = str(uuid.uuid4())
     async with await _acquire(pool_or_conn) as conn:
         await conn.execute(
             """
-            INSERT INTO captures (id, raw_text, source_type, why_it_matters)
-            VALUES ($1, $2, $3, $4)
+            INSERT INTO captures (id, raw_text, source_type, why_it_matters, source_url,
+                                  processing_status, attempts, next_retry_at)
+            VALUES ($1, $2, $3, $4, $5, 'pending', 1, NOW() + $6)
             """,
-            _uid(capture_id), raw_text, source_type, why_it_matters,
+            _uid(capture_id), raw_text, source_type, why_it_matters, source_url, lease,
         )
     return capture_id
 
@@ -61,16 +67,17 @@ async def insert_extracted_point(
     capture_id: str,
     content: str,
     content_type: str,
+    embedding: list[float] | None = None,
 ) -> str:
     """Insert an extracted knowledge point and return its UUID."""
     point_id = str(uuid.uuid4())
     async with await _acquire(pool_or_conn) as conn:
         await conn.execute(
             """
-            INSERT INTO extracted_points (id, capture_id, content, content_type)
-            VALUES ($1, $2, $3, $4)
+            INSERT INTO extracted_points (id, capture_id, content, content_type, embedding)
+            VALUES ($1, $2, $3, $4, $5)
             """,
-            _uid(point_id), _uid(capture_id), content, content_type,
+            _uid(point_id), _uid(capture_id), content, content_type, embedding,
         )
     return point_id
 
@@ -121,45 +128,45 @@ async def insert_question(
 # REVIEW QUERIES
 # ============================================================
 
-async def get_due_questions(pool: asyncpg.Pool, limit: int = 20) -> list[dict]:
-    """
-    Get questions due for review, ordered by priority.
-    Relearning first, then Learning, then New, then Review.
-    """
+# Lapsed cards first, then cards mid-learning, then overdue reviews, then new ones.
+_DUE_ORDER = """
+    CASE WHEN last_review IS NULL THEN 4
+         WHEN state = 3 THEN 1
+         WHEN state = 1 THEN 2
+         ELSE 3 END,
+    due
+"""
+
+
+async def get_due_questions(
+    pool: asyncpg.Pool, limit: int = 20, categories: list[str] | None = None,
+) -> list[dict]:
+    """Questions whose due time has come, optionally only in some categories."""
     async with pool.acquire() as conn:
         rows = await conn.fetch(
-            """
+            f"""
             SELECT id, question_text, question_type, mnemonic_hint, technique_used,
-                   state, due
-            FROM questions
-            WHERE state IN (0, 1, 3)
-               OR (state = 2 AND due <= NOW())
-            ORDER BY
-                CASE state
-                    WHEN 3 THEN 1
-                    WHEN 1 THEN 2
-                    WHEN 0 THEN 3
-                    WHEN 2 THEN 4
-                END,
-                due ASC
+                   state, step, due, stability, difficulty, last_review, category
+            FROM active_questions
+            WHERE due <= NOW() AND ($2::text[] IS NULL OR category = ANY($2))
+            ORDER BY {_DUE_ORDER}
             LIMIT $1
             """,
-            limit,
+            limit, categories,
         )
     return [dict(r) for r in rows]
 
 
-async def count_due_questions(pool: asyncpg.Pool) -> int:
-    """Count total questions currently due for review."""
+async def count_due_questions(pool: asyncpg.Pool, categories: list[str] | None = None) -> int:
+    """Count questions currently due for review."""
     async with pool.acquire() as conn:
-        count = await conn.fetchval(
+        return await conn.fetchval(
             """
-            SELECT COUNT(*) FROM questions
-            WHERE state IN (0, 1, 3)
-               OR (state = 2 AND due <= NOW())
-            """
+            SELECT COUNT(*) FROM active_questions
+            WHERE due <= NOW() AND ($1::text[] IS NULL OR category = ANY($1))
+            """,
+            categories,
         )
-    return count
 
 
 async def get_question_by_id(pool: asyncpg.Pool, question_id: str) -> dict | None:
@@ -227,6 +234,10 @@ async def insert_review_log(
     old_difficulty: float | None,
     user_answer: str | None = None,
     ai_feedback: str | None = None,
+    suggested_rating: int | None = None,
+    source: str = "text",
+    attempts: int = 1,
+    hint_used: bool = False,
 ) -> None:
     """Insert a review log entry recording the BEFORE state + rating applied."""
     async with await _acquire(pool_or_conn) as conn:
@@ -234,9 +245,10 @@ async def insert_review_log(
             """
             INSERT INTO review_logs (
                 id, question_id, rating, state,
-                stability, difficulty, user_answer, ai_feedback, reviewed_at
+                stability, difficulty, user_answer, ai_feedback, reviewed_at,
+                suggested_rating, source, attempts, hint_used
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), $9, $10, $11, $12)
             """,
             uuid.uuid4(),
             _uid(question_id),
@@ -246,6 +258,10 @@ async def insert_review_log(
             old_difficulty,
             user_answer,
             ai_feedback,
+            suggested_rating,
+            source,
+            attempts,
+            hint_used,
         )
 
 
@@ -253,61 +269,54 @@ async def insert_review_log(
 # STATS QUERIES
 # ============================================================
 
+# Consecutive days up to today. Today not being done yet does not break the run:
+# it only ends once a whole day has been missed.
+_STREAK_SQL = """
+    WITH days AS (SELECT DISTINCT {day} AS d FROM {table} WHERE {day} <= CURRENT_DATE),
+    runs AS (SELECT d, d - (ROW_NUMBER() OVER (ORDER BY d))::int AS run FROM days)
+    SELECT COUNT(*) FROM runs
+    WHERE run = (SELECT run FROM runs WHERE d >= CURRENT_DATE - 1 ORDER BY d DESC LIMIT 1)
+"""
+_REVIEW_STREAK_SQL = _STREAK_SQL.format(day="reviewed_at::date", table="review_logs")
+_REFLECTION_STREAK_SQL = _STREAK_SQL.format(day="reflected_on", table="reflections")
+
+
 async def get_dashboard_stats(pool: asyncpg.Pool) -> dict:
     """Get dashboard statistics."""
     async with pool.acquire() as conn:
-        due_today = await conn.fetchval(
+        row = await conn.fetchrow(
             """
-            SELECT COUNT(*) FROM questions
-            WHERE state IN (0, 1, 3)
-               OR (state = 2 AND due <= NOW())
-            """
-        )
-        total_captures = await conn.fetchval("SELECT COUNT(*) FROM captures")
-        total_questions = await conn.fetchval("SELECT COUNT(*) FROM questions")
-        reviews_today = await conn.fetchval(
-            """
-            SELECT COUNT(*) FROM review_logs
-            WHERE reviewed_at >= CURRENT_DATE
-            """
-        )
-        # Streak: count consecutive days with reviews going backwards from today
-        streak = await conn.fetchval(
-            """
-            WITH review_dates AS (
-                SELECT DISTINCT reviewed_at::date AS d FROM review_logs
-            ),
-            streak AS (
-                SELECT d, d - (ROW_NUMBER() OVER (ORDER BY d DESC))::int AS grp
-                FROM review_dates
-                WHERE d <= CURRENT_DATE
-            )
-            SELECT COUNT(*) FROM streak
-            WHERE grp = (
-                SELECT grp FROM streak WHERE d = CURRENT_DATE
-                LIMIT 1
-            )
+            SELECT
+                (SELECT COUNT(*) FROM active_questions WHERE due <= NOW()) AS due_today,
+                (SELECT COUNT(*) FROM captures) AS total_captures,
+                (SELECT COUNT(*) FROM active_questions) AS total_questions,
+                (SELECT COUNT(*) FROM review_logs WHERE reviewed_at >= CURRENT_DATE) AS reviews_today,
+                (SELECT ROUND(AVG((rating >= 3)::int) * 100, 1) FROM review_logs) AS retention_rate,
+                (SELECT COUNT(*) FROM captures
+                 WHERE processing_status LIKE '%failed') AS failed_captures,
+                (SELECT COUNT(*) FROM memory_suggestions WHERE status = 'open') AS open_suggestions,
+                EXISTS (SELECT 1 FROM reflections WHERE reflected_on = CURRENT_DATE) AS reflection_completed_today
             """
         )
-        # Retention rate: percentage of reviews rated >= 3 (Good or Easy)
-        retention_rate = await conn.fetchval(
+        streak = await conn.fetchval(_REVIEW_STREAK_SQL)
+        reflection_streak = await conn.fetchval(_REFLECTION_STREAK_SQL)
+        teach = await conn.fetchrow(
             """
-            SELECT CASE
-                WHEN COUNT(*) = 0 THEN NULL
-                ELSE ROUND(COUNT(*) FILTER (WHERE rating >= 3) * 100.0 / COUNT(*), 1)
-            END
-            FROM review_logs
+            SELECT id, topic FROM teach_sessions
+            WHERE status <> 'complete' AND created_at > NOW() - INTERVAL '14 days'
+            ORDER BY created_at DESC LIMIT 1
             """
         )
 
-    return {
-        "due_today": due_today or 0,
-        "total_captures": total_captures or 0,
-        "total_questions": total_questions or 0,
-        "reviews_today": reviews_today or 0,
-        "streak_days": streak or 0,
-        "retention_rate": float(retention_rate) if retention_rate is not None else None,
-    }
+    stats = dict(row)
+    rate = stats["retention_rate"]
+    stats["retention_rate"] = float(rate) if rate is not None else None
+    stats["streak_days"] = streak
+    stats["reflection_streak"] = reflection_streak
+    stats["active_teach_session"] = (
+        {"session_id": str(teach["id"]), "topic": teach["topic"]} if teach else None
+    )
+    return stats
 
 
 # ============================================================
@@ -319,11 +328,12 @@ async def list_captures(pool: asyncpg.Pool, limit: int = 20, offset: int = 0) ->
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
-            SELECT c.id, c.raw_text, c.source_type, c.created_at,
-                   COUNT(ep.id) AS facts_count
+            SELECT c.id, c.raw_text, c.source_type, c.created_at, c.processing_status,
+                   (SELECT COUNT(*) FROM extracted_points ep WHERE ep.capture_id = c.id)
+                 + (SELECT COUNT(*) FROM point_sources ps WHERE ps.capture_id = c.id) AS facts_count,
+                   ARRAY(SELECT t.name FROM capture_tags ct JOIN tags t ON t.id = ct.tag_id
+                         WHERE ct.capture_id = c.id ORDER BY t.name) AS tags
             FROM captures c
-            LEFT JOIN extracted_points ep ON ep.capture_id = c.id
-            GROUP BY c.id
             ORDER BY c.created_at DESC
             LIMIT $1 OFFSET $2
             """,
@@ -337,23 +347,39 @@ async def get_capture_detail(pool: asyncpg.Pool, capture_id: str) -> dict | None
     uid = _uid(capture_id)
     async with pool.acquire() as conn:
         capture = await conn.fetchrow(
-            "SELECT id, raw_text, source_type, why_it_matters, created_at FROM captures WHERE id = $1",
+            """
+            SELECT id, raw_text, source_type, source_url, why_it_matters, created_at,
+                   processing_status, next_retry_at
+            FROM captures WHERE id = $1
+            """,
             uid,
         )
         if not capture:
             return None
 
         facts = await conn.fetch(
-            "SELECT id, content, content_type, created_at FROM extracted_points WHERE capture_id = $1",
+            """
+            SELECT p.id, p.content, p.content_type, p.created_at,
+                   p.capture_id <> $1 AS from_other_capture,
+                   (SELECT COUNT(*) FROM point_sources ps WHERE ps.point_id = p.id) AS also_seen,
+                   n.content AS replaced_by
+            FROM extracted_points p
+            LEFT JOIN extracted_points n ON n.id = p.superseded_by
+            WHERE p.capture_id = $1
+               OR p.id IN (SELECT point_id FROM point_sources WHERE capture_id = $1)
+            ORDER BY from_other_capture, p.created_at
+            """,
             uid,
         )
         questions = await conn.fetch(
             """
             SELECT q.id, q.question_text, q.answer_text, q.question_type,
                    q.technique_used, q.mnemonic_hint, q.state, q.due
-            FROM questions q
+            FROM active_questions q
             JOIN extracted_points ep ON q.extracted_point_id = ep.id
             WHERE ep.capture_id = $1
+               OR ep.id IN (SELECT point_id FROM point_sources WHERE capture_id = $1)
+            ORDER BY q.created_at
             """,
             uid,
         )
@@ -381,129 +407,76 @@ async def get_capture_detail(pool: asyncpg.Pool, capture_id: str) -> dict | None
 # EMBEDDING / VECTOR SEARCH QUERIES
 # ============================================================
 
-async def update_point_embedding(
-    pool_or_conn: PoolOrConn,
-    point_id: str,
-    embedding: list[float],
-) -> None:
-    """Set the embedding vector for an extracted_point."""
-    vec_str = "[" + ",".join(str(f) for f in embedding) + "]"
-    async with await _acquire(pool_or_conn) as conn:
-        await conn.execute(
-            "UPDATE extracted_points SET embedding = $1::text::vector WHERE id = $2",
-            vec_str,
-            _uid(point_id),
-        )
-
-
-async def search_similar_points(
-    pool_or_conn: PoolOrConn,
-    query_embedding: list[float],
-    limit: int = 5,
-    min_similarity: float = 0.3,
-) -> list[dict]:
-    """
-    Cosine similarity search against extracted_points embeddings.
-    Returns rows with similarity score, joined with capture metadata.
-    """
-    async with await _acquire(pool_or_conn) as conn:
-        vec_str = "[" + ",".join(str(f) for f in query_embedding) + "]"
-        rows = await conn.fetch(
-            """
-            SELECT
-                ep.id,
-                ep.content,
-                ep.content_type,
-                ep.capture_id,
-                ep.created_at,
-                1 - (ep.embedding <=> $1::text::vector) AS similarity,
-                c.raw_text AS capture_raw_text,
-                c.source_type AS capture_source_type,
-                c.created_at AS capture_created_at
-            FROM extracted_points ep
-            JOIN captures c ON c.id = ep.capture_id
-            WHERE ep.embedding IS NOT NULL
-              AND 1 - (ep.embedding <=> $1::text::vector) >= $3
-            ORDER BY ep.embedding <=> $1::text::vector
-            LIMIT $2
-            """,
-            vec_str,
-            limit,
-            min_similarity,
-        )
-        return [dict(row) for row in rows]
-
-
-async def search_points_hybrid(
-    pool_or_conn: PoolOrConn,
+async def search_memory(
+    pool: asyncpg.Pool,
     query_embedding: list[float],
     query_text: str,
-    fetch: int = 5,
+    limit: int = 5,
+    min_similarity: float = 0.3,
     candidate_pool: int = 50,
     rrf_k: int = 60,
+    hybrid: bool = True,
 ) -> list[dict]:
     """
-    Hybrid search = dense (vector cosine) + sparse (Postgres FTS), fused with
-    Reciprocal Rank Fusion. Each retriever contributes 1/(rrf_k + rank); scores
-    are summed and the top `fetch` rows returned. Catches what pure vector search
-    misses (names, exact terms, jargon) without dropping semantic matches.
+    Search facts and the original text they came from.
 
-    Requires the `fts` generated column on extracted_points (schema.sql /
-    migration_add_fts.py). Returns the same columns as search_similar_points,
-    plus `rrf_score`.
+    Four ranked lists (facts and raw text, each by meaning and by keyword) are fused
+    with Reciprocal Rank Fusion: every list adds 1/(rrf_k + rank). Keyword search finds
+    names and jargon that vectors miss; raw text finds details extraction left out.
+    A row must either match a keyword or be at least `min_similarity` alike, so an
+    unrelated question returns nothing instead of the least bad guesses.
     """
-    async with await _acquire(pool_or_conn) as conn:
-        vec_str = "[" + ",".join(str(f) for f in query_embedding) + "]"
+    async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
-            WITH vec AS (
-                SELECT ep.id,
-                       ROW_NUMBER() OVER (ORDER BY ep.embedding <=> $1::text::vector) AS rnk
-                FROM extracted_points ep
-                WHERE ep.embedding IS NOT NULL
-                ORDER BY ep.embedding <=> $1::text::vector
-                LIMIT $3
+            WITH q AS (SELECT websearch_to_tsquery('english', $2) AS tsq),
+            items AS (
+                SELECT id, capture_id, content, content_type, embedding, fts
+                FROM extracted_points WHERE superseded_at IS NULL
+                UNION ALL
+                SELECT id, capture_id, content, 'original text', embedding, fts FROM capture_chunks
+            ),
+            vec AS (
+                (SELECT id, ROW_NUMBER() OVER (ORDER BY embedding <=> $1) AS rnk
+                 FROM extracted_points
+                 WHERE superseded_at IS NULL AND embedding IS NOT NULL
+                   AND 1 - (embedding <=> $1) >= $4
+                 ORDER BY embedding <=> $1 LIMIT $5)
+                UNION ALL
+                (SELECT id, ROW_NUMBER() OVER (ORDER BY embedding <=> $1) AS rnk
+                 FROM capture_chunks
+                 WHERE embedding IS NOT NULL AND 1 - (embedding <=> $1) >= $4
+                 ORDER BY embedding <=> $1 LIMIT $5)
             ),
             kw AS (
-                SELECT ep.id,
-                       ROW_NUMBER() OVER (ORDER BY ts_rank_cd(ep.fts, q) DESC) AS rnk
-                FROM extracted_points ep, websearch_to_tsquery('english', $2) q
-                WHERE ep.fts @@ q
-                LIMIT $3
+                (SELECT id, ROW_NUMBER() OVER (ORDER BY ts_rank_cd(fts, tsq) DESC) AS rnk
+                 FROM extracted_points, q
+                 WHERE $7 AND superseded_at IS NULL AND fts @@ tsq
+                 ORDER BY rnk LIMIT $5)
+                UNION ALL
+                (SELECT id, ROW_NUMBER() OVER (ORDER BY ts_rank_cd(fts, tsq) DESC) AS rnk
+                 FROM capture_chunks, q
+                 WHERE $7 AND fts @@ tsq
+                 ORDER BY rnk LIMIT $5)
             ),
             fused AS (
-                SELECT COALESCE(vec.id, kw.id) AS id,
-                       COALESCE(1.0 / ($4 + vec.rnk), 0.0)
-                     + COALESCE(1.0 / ($4 + kw.rnk), 0.0) AS rrf_score
-                FROM vec
-                FULL OUTER JOIN kw ON vec.id = kw.id
+                SELECT id, SUM(1.0 / ($6 + rnk)) AS rrf_score
+                FROM (SELECT * FROM vec UNION ALL SELECT * FROM kw) ranked
+                GROUP BY id
             )
-            SELECT
-                ep.id,
-                ep.content,
-                ep.content_type,
-                ep.capture_id,
-                ep.created_at,
-                CASE WHEN ep.embedding IS NOT NULL
-                     THEN 1 - (ep.embedding <=> $1::text::vector)
-                     ELSE NULL END AS similarity,
-                f.rrf_score,
-                c.raw_text AS capture_raw_text,
-                c.source_type AS capture_source_type,
-                c.created_at AS capture_created_at
+            SELECT i.id, i.content, i.content_type, i.capture_id, f.rrf_score,
+                   1 - (i.embedding <=> $1) AS similarity,
+                   c.source_type AS capture_source_type,
+                   c.created_at AS capture_created_at
             FROM fused f
-            JOIN extracted_points ep ON ep.id = f.id
-            JOIN captures c ON c.id = ep.capture_id
+            JOIN items i ON i.id = f.id
+            JOIN captures c ON c.id = i.capture_id
             ORDER BY f.rrf_score DESC
-            LIMIT $5
+            LIMIT $3
             """,
-            vec_str,
-            query_text,
-            candidate_pool,
-            rrf_k,
-            fetch,
+            query_embedding, query_text, limit, min_similarity, candidate_pool, rrf_k, hybrid,
         )
-        return [dict(row) for row in rows]
+    return [dict(row) for row in rows]
 
 
 # ============================================================
@@ -586,7 +559,7 @@ async def list_questions(
                LEFT(c.raw_text, 100) AS source_text,
                COALESCE(rl_agg.review_count, 0) AS review_count,
                rl_agg.last_rating
-        FROM questions q
+        FROM active_questions q
         JOIN extracted_points ep ON q.extracted_point_id = ep.id
         JOIN captures c ON ep.capture_id = c.id
         LEFT JOIN LATERAL (
@@ -620,7 +593,7 @@ async def count_questions(
 
     sql = f"""
         SELECT COUNT(*)
-        FROM questions q
+        FROM active_questions q
         JOIN extracted_points ep ON q.extracted_point_id = ep.id
         WHERE {where}
     """
@@ -653,7 +626,7 @@ async def get_question_detail(pool: asyncpg.Pool, question_id: str) -> dict | No
 
         logs = await conn.fetch(
             """
-            SELECT rating, user_answer, ai_feedback, reviewed_at
+            SELECT rating, suggested_rating, user_answer, ai_feedback, reviewed_at
             FROM review_logs
             WHERE question_id = $1
             ORDER BY reviewed_at DESC
@@ -728,62 +701,50 @@ async def bulk_delete_questions(pool: asyncpg.Pool, question_ids: list[str]) -> 
 
 
 async def reschedule_question(
-    pool: asyncpg.Pool,
-    question_id: str,
-    due: datetime,
-    state: int | None = None,
-    step: int | None = None,
+    pool: asyncpg.Pool, question_id: str, due: datetime, reset: bool = False,
 ) -> dict | None:
-    """Update FSRS scheduling fields for manual reschedule. Returns updated row."""
-    uid = _uid(question_id)
+    """
+    Move a question's due time. With `reset` it also starts over as a new card.
+    The review history is kept either way. Returns the updated row.
+    """
+    forget = (
+        ", state = 1, step = 0, stability = NULL, difficulty = NULL, last_review = NULL"
+        if reset else ""
+    )
     async with pool.acquire() as conn:
-        if state is not None and step is not None:
-            row = await conn.fetchrow(
-                """
-                UPDATE questions SET due = $2, state = $3, step = $4
-                WHERE id = $1
-                RETURNING id, question_text, answer_text, question_type,
-                          technique_used, mnemonic_hint,
-                          due, stability, difficulty, step, state, last_review, created_at
-                """,
-                uid, due, state, step,
-            )
-        else:
-            row = await conn.fetchrow(
-                """
-                UPDATE questions SET due = $2
-                WHERE id = $1
-                RETURNING id, question_text, answer_text, question_type,
-                          technique_used, mnemonic_hint,
-                          due, stability, difficulty, step, state, last_review, created_at
-                """,
-                uid, due,
-            )
+        row = await conn.fetchrow(
+            f"""
+            UPDATE questions SET due = $2{forget}
+            WHERE id = $1
+            RETURNING id, question_text, state, due, step
+            """,
+            _uid(question_id), due,
+        )
     return dict(row) if row else None
 
 
 async def get_question_stats_summary(pool: asyncpg.Pool) -> dict:
     """Get question bank overview stats."""
     async with pool.acquire() as conn:
-        total = await conn.fetchval("SELECT COUNT(*) FROM questions")
+        total = await conn.fetchval("SELECT COUNT(*) FROM active_questions")
 
         by_type = await conn.fetch(
-            "SELECT question_type, COUNT(*) AS count FROM questions GROUP BY question_type"
+            "SELECT question_type, COUNT(*) AS count FROM active_questions GROUP BY question_type"
         )
 
         by_state = await conn.fetch(
-            "SELECT state, COUNT(*) AS count FROM questions GROUP BY state"
+            "SELECT state, COUNT(*) AS count FROM active_questions GROUP BY state"
         )
 
         avgs = await conn.fetchrow(
-            "SELECT AVG(difficulty) AS avg_difficulty, AVG(stability) AS avg_stability FROM questions"
+            "SELECT AVG(difficulty) AS avg_difficulty, AVG(stability) AS avg_stability FROM active_questions"
         )
 
         most_failed = await conn.fetch(
             """
             SELECT q.id, q.question_text,
                    ROUND(COUNT(*) FILTER (WHERE rl.rating >= 3) * 100.0 / NULLIF(COUNT(*), 0), 1) AS accuracy_rate
-            FROM questions q
+            FROM active_questions q
             JOIN review_logs rl ON rl.question_id = q.id
             GROUP BY q.id, q.question_text
             HAVING COUNT(*) >= 2
@@ -872,7 +833,7 @@ async def set_capture_tags(
 
 
 # ============================================================
-# INTERVIEW PREP QUERIES
+# TOPIC QUERIES
 # ============================================================
 
 async def get_topic_coverage(pool: asyncpg.Pool) -> dict:
@@ -880,36 +841,26 @@ async def get_topic_coverage(pool: asyncpg.Pool) -> dict:
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
-            SELECT
-                q.category,
-                COUNT(*) AS total_questions,
-                COUNT(DISTINCT CASE WHEN rl.id IS NOT NULL THEN q.id END) AS reviewed_count,
-                COUNT(CASE WHEN q.state = 2 THEN 1 END) AS mastered_count,
-                COUNT(CASE WHEN recent_rl.retention < 0.7 THEN 1 END) AS weak_count,
-                MAX(rl.reviewed_at) AS last_reviewed
-            FROM questions q
-            LEFT JOIN review_logs rl ON rl.question_id = q.id
+            SELECT q.category,
+                   COUNT(*) AS total_questions,
+                   COUNT(*) FILTER (WHERE q.last_review IS NOT NULL) AS reviewed_count,
+                   COUNT(*) FILTER (WHERE q.state = 2) AS mastered_count,
+                   COUNT(*) FILTER (WHERE r.retention < 0.7) AS weak_count,
+                   MAX(q.last_review) AS last_reviewed
+            FROM active_questions q
             LEFT JOIN LATERAL (
-                SELECT
-                    CASE WHEN COUNT(*) > 0
-                         THEN SUM(CASE WHEN rating >= 3 THEN 1 ELSE 0 END)::float / COUNT(*)
-                         ELSE 1.0
-                    END AS retention
-                FROM review_logs
+                SELECT AVG((rating >= 3)::int) AS retention FROM review_logs
                 WHERE question_id = q.id AND reviewed_at >= NOW() - INTERVAL '30 days'
-            ) recent_rl ON true
+            ) r ON TRUE
             WHERE q.category IS NOT NULL
             GROUP BY q.category
             ORDER BY q.category
             """
         )
         uncategorized = await conn.fetchval(
-            "SELECT COUNT(*) FROM questions WHERE category IS NULL"
+            "SELECT COUNT(*) FROM active_questions WHERE category IS NULL"
         )
-    return {
-        "categories": [dict(r) for r in rows],
-        "uncategorized_count": uncategorized or 0,
-    }
+    return {"categories": [dict(r) for r in rows], "uncategorized_count": uncategorized}
 
 
 async def get_weak_categories(pool: asyncpg.Pool) -> list[dict]:
@@ -923,7 +874,7 @@ async def get_weak_categories(pool: asyncpg.Pool) -> list[dict]:
                     COUNT(DISTINCT q.id) AS total_questions,
                     AVG(CASE WHEN rl.rating >= 3 THEN 1.0 ELSE 0.0 END) AS avg_retention,
                     AVG(CASE WHEN rl.rating = 1 THEN 1.0 ELSE 0.0 END) AS fail_rate
-                FROM questions q
+                FROM active_questions q
                 JOIN review_logs rl ON rl.question_id = q.id
                 WHERE q.category IS NOT NULL
                   AND rl.reviewed_at >= NOW() - INTERVAL '30 days'
@@ -947,50 +898,13 @@ async def get_weak_categories(pool: asyncpg.Pool) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-async def get_due_questions_by_category(
-    pool: asyncpg.Pool,
-    categories: list[str],
-    limit: int = 10,
-) -> list[dict]:
-    """Get due questions filtered by categories."""
-    async with pool.acquire() as conn:
-        rows = await conn.fetch(
-            """
-            SELECT id, question_text, question_type, mnemonic_hint, technique_used,
-                   state, due, category
-            FROM questions
-            WHERE (state IN (0, 1, 3) OR (state = 2 AND due <= NOW()))
-              AND category = ANY($2)
-            ORDER BY
-                CASE state WHEN 3 THEN 1 WHEN 1 THEN 2 WHEN 0 THEN 3 WHEN 2 THEN 4 END,
-                due ASC
-            LIMIT $1
-            """,
-            limit, categories,
-        )
-    return [dict(r) for r in rows]
-
-
 # -- Streak Queries --
 
 async def get_streak_info(pool: asyncpg.Pool) -> dict:
     """Get current/longest streak and milestones."""
     async with pool.acquire() as conn:
         # Current streak
-        current_streak = await conn.fetchval(
-            """
-            WITH review_dates AS (
-                SELECT DISTINCT reviewed_at::date AS d FROM review_logs
-            ),
-            streak AS (
-                SELECT d, d - (ROW_NUMBER() OVER (ORDER BY d DESC))::int AS grp
-                FROM review_dates
-                WHERE d <= CURRENT_DATE
-            )
-            SELECT COUNT(*) FROM streak
-            WHERE grp = (SELECT grp FROM streak WHERE d = CURRENT_DATE LIMIT 1)
-            """
-        ) or 0
+        current_streak = await conn.fetchval(_REVIEW_STREAK_SQL)
 
         # Longest streak
         longest_streak = await conn.fetchval(
@@ -1072,26 +986,14 @@ async def has_reflected_today(pool_or_conn: PoolOrConn) -> bool:
     """Check if the user has already reflected today."""
     async with await _acquire(pool_or_conn) as conn:
         return await conn.fetchval(
-            "SELECT EXISTS(SELECT 1 FROM reflections WHERE date(created_at AT TIME ZONE 'UTC') = CURRENT_DATE)"
+            "SELECT EXISTS(SELECT 1 FROM reflections WHERE reflected_on = CURRENT_DATE)"
         )
 
 
 async def get_reflection_streak(pool_or_conn: PoolOrConn) -> int:
-    """Get consecutive days of reflection (including today)."""
+    """Get consecutive days of reflection."""
     async with await _acquire(pool_or_conn) as conn:
-        row = await conn.fetchval("""
-            WITH reflection_dates AS (
-                SELECT DISTINCT date(created_at AT TIME ZONE 'UTC') AS d FROM reflections
-            ),
-            numbered AS (
-                SELECT d, d - (ROW_NUMBER() OVER (ORDER BY d DESC))::int AS grp
-                FROM reflection_dates
-                WHERE d <= CURRENT_DATE
-            )
-            SELECT COUNT(*) FROM numbered
-            WHERE grp = (SELECT grp FROM numbered WHERE d = CURRENT_DATE LIMIT 1)
-        """)
-    return row or 0
+        return await conn.fetchval(_REFLECTION_STREAK_SQL)
 
 
 async def get_last_reflection_at(pool_or_conn: PoolOrConn):

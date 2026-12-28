@@ -18,6 +18,7 @@ from fsrs import Scheduler
 import asyncpg
 
 from config import settings
+from core.db_queries import _REVIEW_STREAK_SQL
 from models.capture_models import CaptureRequest
 from models.review_models import EvaluateRequest, RateRequest
 from services.capture_service import CaptureService
@@ -67,7 +68,7 @@ UNIFIED_FUNCTIONS = [
     },
     {
         "name": "next_question",
-        "description": "Get the next review question. Call when user says 'next', 'skip', 'continue', 'move on', or 'mark it done'. After this returns, read the question text from the response. NEVER offer to capture or ask any question — just read the next question.",
+        "description": "Get the next review question. Call when user says 'next', 'skip', 'continue', or 'move on'. A skipped question is not graded and stays due. After this returns, read the question text from the response. NEVER offer to capture or ask any question — just read the next question.",
         "parameters": {"type": "object", "properties": {}},
     },
     {
@@ -242,6 +243,7 @@ When the user says "capture it", "save that", or "done":
 - You ALREADY HAVE the conversation context. Summarize the key facts yourself and call finish_capture.
 - Do NOT ask "What do you want to capture?" -- use what was just discussed.
 - After processing, report: "Captured [N] facts and [M] review questions."
+- If already_known is above zero, mention how many they already had. If a message comes back, tell the user what it says.
 - If the user explains why something matters, call save_why_it_matters with their reason using the capture_id from finish_capture.
 - Then offer: "Want me to quiz you on this?"
 
@@ -399,7 +401,7 @@ class VoiceSessionManager:
         try:
             async with self.db_pool.acquire() as conn:
                 due_count = await conn.fetchval(
-                    "SELECT COUNT(*) FROM questions WHERE state IN (1, 3) OR (state = 2 AND due <= NOW())"
+                    "SELECT COUNT(*) FROM active_questions WHERE due <= NOW()"
                 ) or 0
 
                 retention = await conn.fetchval(
@@ -414,18 +416,10 @@ class VoiceSessionManager:
                 ) or 0
 
                 reflected_today = await conn.fetchval(
-                    "SELECT EXISTS(SELECT 1 FROM reflections WHERE created_at::date = CURRENT_DATE)"
+                    "SELECT EXISTS(SELECT 1 FROM reflections WHERE reflected_on = CURRENT_DATE)"
                 ) or False
 
-                # Streak
-                streak = 0
-                try:
-                    from services.stats_service import StatsService
-                    stats_svc = StatsService(self.db_pool)
-                    dashboard = await stats_svc.get_dashboard()
-                    streak = dashboard.get("streak_days", 0) if isinstance(dashboard, dict) else getattr(dashboard, "streak_days", 0)
-                except Exception:
-                    pass
+                streak = await conn.fetchval(_REVIEW_STREAK_SQL) or 0
 
             return {
                 "due_count": due_count,
@@ -589,7 +583,7 @@ class VoiceSessionManager:
             return await self._start_review_session(session, params.get("limit", 20))
 
         elif fn in ("get_next_question", "next_question"):
-            # Escape hatch: auto-rates skipped question and advances
+            # Skips the current question without grading it
             if not session.review_queue:
                 return {"error": "No review session active. Call start_review_session first."}
             return await self._get_next_question(session)
@@ -756,8 +750,10 @@ class VoiceSessionManager:
         ):
             merge_into = session.last_capture_id
 
+        taken = session.transcript_buffer
         resp = await svc.process(req, existing_capture_id=merge_into)
-        session.transcript_buffer = ""
+        # Keep whatever was said while this was being processed.
+        session.transcript_buffer = session.transcript_buffer.removeprefix(taken)
         session.capture_processed = True
         session.last_capture_id = resp.capture_id or merge_into
         session.last_capture_at = time.monotonic()
@@ -768,7 +764,9 @@ class VoiceSessionManager:
             "capture_id": resp.capture_id,
             "facts_count": resp.facts_count,
             "questions_count": resp.questions_count,
+            "already_known": resp.duplicates_count,
             "status": resp.status,
+            "message": resp.message,
         }
 
     async def _save_why_it_matters(self, capture_id: str, why_it_matters: str) -> dict:
@@ -853,21 +851,15 @@ class VoiceSessionManager:
         }
 
     async def _get_next_question(self, session: UnifiedVoiceSession) -> dict:
-        # Always advance past the current question when next_question is called
-        current_idx = session.review_index
-        if current_idx < len(session.review_queue):
-            current_q = session.review_queue[current_idx]
-            qid = current_q["question_id"]
-            if qid not in session.rated_question_ids:
-                # Auto-rate with rating 4 (Easy) — user skipped = already knows it
-                session.rated_question_ids.add(qid)
-                # Schedule the auto-rate in background (fire-and-forget)
-                import asyncio
-                asyncio.create_task(self._auto_rate_question(qid, 4))
-            # ALWAYS advance index — whether rated already (teaching mode) or not (skip)
+        # Always advance past the current question. A question that was not answered is
+        # left ungraded: skipping says nothing about whether it is remembered, so it
+        # simply stays due.
+        if session.review_index < len(session.review_queue):
+            qid = session.review_queue[session.review_index]["question_id"]
+            if qid in session.rated_question_ids:
+                session.reviewed_count += 1
+                session.session_reviews += 1
             session.review_index += 1
-            session.reviewed_count += 1
-            session.session_reviews += 1
 
         if session.review_index >= len(session.review_queue):
             # Check if more due questions exist before declaring done
@@ -941,8 +933,11 @@ class VoiceSessionManager:
         rating = max(1, min(4, rating))
         if question_id not in session.rated_question_ids:
             try:
-                rate_req = RateRequest(question_id=question_id, rating=rating)
-                await svc.rate(rate_req)
+                rate_req = RateRequest(
+                    question_id=question_id, rating=rating,
+                    user_answer=user_answer[:10000], ai_feedback=resp.feedback[:5000],
+                )
+                await svc.rate(rate_req, source="voice")
                 session.rated_question_ids.add(question_id)
             except Exception as e:
                 logger.warning(f"Auto-rate failed for {question_id}: {e}")
@@ -1041,15 +1036,6 @@ class VoiceSessionManager:
 
         return result
 
-    async def _auto_rate_question(self, question_id: str, rating: int) -> None:
-        """Fire-and-forget: rate a skipped question with a default rating."""
-        try:
-            svc = ReviewService(self.db_pool, self.openai, self.scheduler)
-            req = RateRequest(question_id=question_id, rating=rating)
-            await svc.rate(req)
-        except Exception as e:
-            logger.warning(f"Background auto-rate failed for {question_id}: {e}")
-
     async def _reload_due_questions(self, session: UnifiedVoiceSession) -> bool:
         """Check for more due questions and append them to the review queue.
         Returns True if new questions were loaded, False if none remain."""
@@ -1091,9 +1077,10 @@ class VoiceSessionManager:
             async with self.db_pool.acquire() as conn:
                 rows = await conn.fetch(
                     """SELECT q.id, q.question_text, q.question_type, q.mnemonic_hint, q.technique_used
-                       FROM questions q
+                       FROM active_questions q
                        JOIN extracted_points ep ON q.extracted_point_id = ep.id
                        WHERE ep.capture_id = $1
+                          OR ep.id IN (SELECT point_id FROM point_sources WHERE capture_id = $1)
                        ORDER BY q.created_at""",
                     uuid.UUID(session.last_capture_id),
                 )
@@ -1137,22 +1124,25 @@ class VoiceSessionManager:
 
     async def _submit_reflection(self, session: UnifiedVoiceSession, content: str) -> dict:
         """Submit an evening reflection through the capture pipeline."""
+        taken = session.transcript_buffer
         if not content.strip():
             return {"error": "Reflection content is empty"}
 
         svc = CaptureService(self.db_pool, self.openai, self.scheduler)
         req = CaptureRequest(
             raw_text=content,
-            source_type="voice",
-            why_it_matters="Daily reflection",
+            source_type="reflection",
         )
         resp = await svc.process(req)
 
-        # Also save to reflections table if it exists
+        session.transcript_buffer = session.transcript_buffer.removeprefix(taken)
+
+        # A second reflection on the same day is kept as a capture only.
         try:
             async with self.db_pool.acquire() as conn:
                 await conn.execute(
-                    "INSERT INTO reflections (content, capture_id) VALUES ($1, $2)",
+                    "INSERT INTO reflections (content, capture_id) VALUES ($1, $2) "
+                    "ON CONFLICT (reflected_on) DO NOTHING",
                     content.strip()[:10000],
                     uuid.UUID(resp.capture_id) if resp.capture_id else None,
                 )
@@ -1173,7 +1163,7 @@ class VoiceSessionManager:
         if not categories:
             return {"error": "No categories specified."}
         svc = ReviewService(self.db_pool, self.openai, self.scheduler)
-        due_resp = await svc.get_focus_session(categories, limit)
+        due_resp = await svc.get_due(limit, categories)
         session.review_queue = [
             {
                 "question_id": q.question_id,
@@ -1209,10 +1199,7 @@ class VoiceSessionManager:
     async def _end_session(self, session: UnifiedVoiceSession) -> dict:
         duration = int(time.monotonic() - session.started_at)
 
-        # Process remaining capture transcript if any
-        capture_result = None
-        if session.transcript_buffer.strip() and not session.capture_processed:
-            capture_result = await self._finish_capture(session, session.transcript_buffer)
+        capture_result = await self.save_leftover(session)
 
         summary: dict[str, Any] = {
             "ended": True,
@@ -1231,11 +1218,30 @@ class VoiceSessionManager:
 
         return summary
 
-    # -- Session management --
+    # Fewer words than this is "okay, bye", not something to remember.
+    LEFTOVER_MIN_WORDS = 5
 
-    async def start_teach_session(self, session: UnifiedVoiceSession, topic: str) -> dict:
-        """Public method for backward compatibility."""
-        return await self._start_teach_session(session, topic)
+    async def save_leftover(self, session: UnifiedVoiceSession) -> dict | None:
+        """
+        Keep what was said but never captured, whether the session ended politely or
+        the connection dropped. Small talk (no facts in it) is discarded again, because
+        the user never asked for it to be saved.
+        """
+        if len(session.transcript_buffer.split()) < self.LEFTOVER_MIN_WORDS:
+            return None
+        captures_before = session.session_captures
+        result = await self._finish_capture(session, session.transcript_buffer)
+        started_new = session.session_captures > captures_before
+        if result.get("status") == "no_facts" and started_new:
+            async with self.db_pool.acquire() as conn:
+                await conn.execute(
+                    "DELETE FROM captures WHERE id = $1", uuid.UUID(result["capture_id"]),
+                )
+            session.session_captures -= 1
+            return None
+        return result
+
+    # -- Session management --
 
     async def log_session(self, session: UnifiedVoiceSession) -> None:
         """Log session to voice_sessions table for cost tracking."""

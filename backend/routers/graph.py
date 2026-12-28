@@ -3,6 +3,8 @@ Knowledge graph router — visualization data.
 GET /graph/data → nodes + edges
 GET /graph/node/{point_id} → node details
 """
+import uuid
+
 from fastapi import APIRouter, Request, HTTPException, Depends, Query
 from services.graph_service import GraphService
 from core.rate_limiter import rate_limit
@@ -24,11 +26,11 @@ async def get_graph_data(
 @router.get("/node/{point_id}")
 async def get_node_detail(
     request: Request,
-    point_id: str,
+    point_id: uuid.UUID,
 ):
     """Get detailed information for a specific node."""
     service = GraphService(request.app.state.db_pool)
-    detail = await service.get_node_detail(point_id)
+    detail = await service.get_node_detail(str(point_id))
     if not detail:
         raise HTTPException(status_code=404, detail="Node not found")
     return detail

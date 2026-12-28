@@ -296,8 +296,8 @@ async def test_s2_6_auto_eval_no_double_eval():
 # SCENARIO 3: next_question ESCAPE HATCH
 # =====================================================================
 
-async def test_s3_1_next_question_auto_rates_and_advances():
-    """next_question auto-rates skipped question and returns next."""
+async def test_s3_1_next_question_skips_without_rating():
+    """next_question leaves the skipped question unrated and returns the next one."""
     m = mgr()
     s = UnifiedVoiceSession()
     load_session_with_questions(s)
@@ -309,7 +309,7 @@ async def test_s3_1_next_question_auto_rates_and_advances():
         await asyncio.sleep(0.1)
 
     assert s.review_index == 1
-    assert QUESTIONS[0].question_id in s.rated_question_ids
+    MockRS.return_value.rate.assert_not_called()
     assert r["question_id"] == QUESTIONS[1].question_id
     assert r.get("instruction")
     print("  PASS")
@@ -353,6 +353,8 @@ async def test_s4_1_finish_capture_stores_and_sets_state():
     mock_resp.capture_id = str(uuid.uuid4())
     mock_resp.facts_count = 3
     mock_resp.questions_count = 5
+    mock_resp.duplicates_count = 0
+    mock_resp.message = None
     mock_resp.status = "processed"
 
     with patch("services.voice_service.CaptureService") as MockCS:
@@ -422,6 +424,8 @@ async def test_s5_full_teach_capture_review():
     mock_resp.capture_id = str(uuid.uuid4())
     mock_resp.facts_count = 3
     mock_resp.questions_count = 5
+    mock_resp.duplicates_count = 0
+    mock_resp.message = None
     mock_resp.status = "processed"
 
     with patch("services.voice_service.CaptureService") as MockCS:
@@ -508,6 +512,8 @@ async def test_s7_submit_reflection():
     mock_resp = MagicMock()
     mock_resp.facts_count = 2
     mock_resp.questions_count = 3
+    mock_resp.duplicates_count = 0
+    mock_resp.message = None
     mock_resp.capture_id = str(uuid.uuid4())
 
     mock_conn = AsyncMock()
@@ -571,6 +577,8 @@ async def test_s8_end_with_pending_transcript():
     mock_resp.capture_id = str(uuid.uuid4())
     mock_resp.facts_count = 1
     mock_resp.questions_count = 2
+    mock_resp.duplicates_count = 0
+    mock_resp.message = None
     mock_resp.status = "processed"
 
     with patch("services.voice_service.CaptureService") as MockCS:
@@ -653,6 +661,8 @@ async def test_s10_1_review_then_capture_then_review_recent():
     mock_resp.capture_id = str(uuid.uuid4())
     mock_resp.facts_count = 2
     mock_resp.questions_count = 3
+    mock_resp.duplicates_count = 0
+    mock_resp.message = None
     mock_resp.status = "processed"
 
     with patch("services.voice_service.CaptureService") as MockCS:
@@ -897,6 +907,8 @@ async def test_s11_3_capture_allowed_after_review():
     mock_resp.capture_id = str(uuid.uuid4())
     mock_resp.facts_count = 2
     mock_resp.questions_count = 3
+    mock_resp.duplicates_count = 0
+    mock_resp.message = None
     mock_resp.status = "processed"
 
     with patch("services.voice_service.CaptureService") as MockCS:
@@ -1000,7 +1012,7 @@ async def main():
             ("S2.6 No double evaluation", test_s2_6_auto_eval_no_double_eval),
         ]),
         ("S3: NEXT_QUESTION ESCAPE", [
-            ("S3.1 Auto-rates and advances", test_s3_1_next_question_auto_rates_and_advances),
+            ("S3.1 Skips without rating", test_s3_1_next_question_skips_without_rating),
             ("S3.2 Done at end", test_s3_2_next_question_at_end),
             ("S3.3 Error with no session", test_s3_3_next_question_no_session),
         ]),

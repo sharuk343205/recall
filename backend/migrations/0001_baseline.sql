@@ -1,9 +1,10 @@
--- ReCall MVP Database Schema
--- PostgreSQL 16+
--- No pgvector, no embeddings
+-- Baseline: everything the app had before versioned migrations.
+-- Safe to run on an existing database: every statement is idempotent.
+
+CREATE EXTENSION IF NOT EXISTS vector;
 
 -- Captures (raw text input)
-CREATE TABLE captures (
+CREATE TABLE IF NOT EXISTS captures (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     raw_text TEXT NOT NULL,
     source_type TEXT NOT NULL DEFAULT 'text',
@@ -12,7 +13,7 @@ CREATE TABLE captures (
 );
 
 -- AI-extracted knowledge points
-CREATE TABLE extracted_points (
+CREATE TABLE IF NOT EXISTS extracted_points (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     capture_id UUID NOT NULL REFERENCES captures(id) ON DELETE CASCADE,
     content TEXT NOT NULL,
@@ -21,7 +22,7 @@ CREATE TABLE extracted_points (
 );
 
 -- Review questions with FSRS state
-CREATE TABLE questions (
+CREATE TABLE IF NOT EXISTS questions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     extracted_point_id UUID NOT NULL REFERENCES extracted_points(id) ON DELETE CASCADE,
     question_text TEXT NOT NULL,
@@ -42,7 +43,7 @@ CREATE TABLE questions (
 );
 
 -- Review history for FSRS optimizer + analytics
-CREATE TABLE review_logs (
+CREATE TABLE IF NOT EXISTS review_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     question_id UUID NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
     rating SMALLINT NOT NULL,            -- 1=Again, 2=Hard, 3=Good, 4=Easy
@@ -55,9 +56,9 @@ CREATE TABLE review_logs (
 );
 
 -- Indexes for performance
-CREATE INDEX idx_questions_due ON questions (state, due);
-CREATE INDEX idx_review_logs_question ON review_logs (question_id, reviewed_at DESC);
-CREATE INDEX idx_captures_created ON captures (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_questions_due ON questions (state, due);
+CREATE INDEX IF NOT EXISTS idx_review_logs_question ON review_logs (question_id, reviewed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_captures_created ON captures (created_at DESC);
 
 -- ============================================================
 -- Phase 3 Migration: Smart Features
@@ -166,3 +167,69 @@ ALTER TABLE extracted_points
 
 CREATE INDEX IF NOT EXISTS idx_extracted_points_fts
     ON extracted_points USING gin (fts);
+
+
+-- 1. Push Notifications: subscription storage
+CREATE TABLE IF NOT EXISTS notification_subscriptions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh_key TEXT NOT NULL,
+    auth_key TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 2. Push Notifications: settings (single-user)
+CREATE TABLE IF NOT EXISTS notification_settings (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    enabled BOOLEAN NOT NULL DEFAULT true,
+    review_reminder_time TEXT NOT NULL DEFAULT '09:00',
+    timezone TEXT NOT NULL DEFAULT 'UTC',
+    last_sent_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 3. Method of Loci: walkthrough sessions
+CREATE TABLE IF NOT EXISTS loci_sessions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    title TEXT NOT NULL,
+    items JSONB NOT NULL,
+    palace_theme TEXT NOT NULL,
+    walkthrough_json JSONB NOT NULL,
+    full_narration TEXT NOT NULL,
+    capture_id UUID REFERENCES captures(id),
+    last_recall_score INT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Indexes
+CREATE INDEX IF NOT EXISTS idx_loci_sessions_created ON loci_sessions (created_at DESC);
+-- Expression indexes need the expression in its own parentheses, and the expression
+-- must be IMMUTABLE. reviewed_at is timestamptz, so a bare ::date depends on the
+-- session TimeZone and is only STABLE — pin it to UTC to make it indexable.
+CREATE INDEX IF NOT EXISTS idx_review_logs_date
+    ON review_logs (((reviewed_at AT TIME ZONE 'UTC')::date));
+CREATE INDEX IF NOT EXISTS idx_questions_state ON questions (state);
+
+-- ============================================================
+-- Topic category, streaks, embeddings
+-- ============================================================
+
+ALTER TABLE questions ADD COLUMN IF NOT EXISTS category TEXT;
+CREATE INDEX IF NOT EXISTS idx_questions_category ON questions (category);
+
+CREATE TABLE IF NOT EXISTS streak_milestones (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    milestone INT NOT NULL UNIQUE,
+    achieved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE notification_settings
+    ADD COLUMN IF NOT EXISTS streak_reminder_enabled BOOLEAN DEFAULT true;
+
+ALTER TABLE extracted_points ADD COLUMN IF NOT EXISTS embedding vector(1536);
+CREATE INDEX IF NOT EXISTS idx_extracted_points_embedding
+    ON extracted_points USING hnsw (embedding vector_cosine_ops)
+    WHERE embedding IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_extracted_points_capture ON extracted_points (capture_id);

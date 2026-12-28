@@ -82,12 +82,10 @@ class ReflectionService:
                 facts_count = capture_result.facts_count
                 questions_count = capture_result.questions_count
                 await update_reflection_capture(self.db_pool, reflection_id, capture_id)
-                if capture_result.status == "questions_failed":
-                    message = "Reflection saved, but no review questions could be created."
-            elif capture_result.status == "no_facts":
-                message = "Reflection saved! No specific facts to review."
-            else:
-                message = "Reflection saved but fact extraction failed."
+                if capture_result.status == "no_facts":
+                    message = "Reflection saved! No specific facts to review."
+                else:
+                    message = capture_result.message
         except Exception as e:
             logger.error(f"Reflection capture pipeline failed: {e}")
             message = "Reflection saved but fact extraction failed."

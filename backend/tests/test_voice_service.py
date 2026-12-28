@@ -219,8 +219,8 @@ class TestReviewFlow:
     @pytest.mark.asyncio
     async def test_get_next_question_skips_and_advances(self, manager):
         """
-        next_question is the skip escape hatch: it auto-rates the question the user
-        is on and moves to the following one, so from index 0 it yields question 2.
+        next_question is the skip escape hatch: it leaves the question the user is on
+        unrated and moves to the following one, so from index 0 it yields question 2.
         """
         session = self._make_review_session()
         result = await manager._get_next_question(session)
@@ -331,7 +331,7 @@ class TestCaptureFlow:
     @pytest.mark.asyncio
     async def test_end_session_processes_remaining_transcript(self, manager):
         session = UnifiedVoiceSession()
-        session.transcript_buffer = "unprocessed text"
+        session.transcript_buffer = "unprocessed text about how mitochondria work"
         session.capture_processed = False
 
         with patch("services.voice_service.CaptureService") as MockCaptureSvc:

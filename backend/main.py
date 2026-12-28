@@ -2,19 +2,23 @@
 ReCall MVP — FastAPI application entry point.
 Handles app lifecycle, CORS, routing, and error handling.
 """
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from openai import AsyncOpenAI
-from fsrs import Scheduler
 import logging
 
 from config import settings
 from db import create_db_pool, close_db_pool
+from core import llm
 from core.auth import get_current_user
+from core.fsrs_engine import load_scheduler
+from migrate import run_migrations
 from routers import captures, reviews, stats, knowledge, voice, questions
-from routers import graph, loci, notifications, reflections, teach, voice_ws, gym
+from routers import graph, loci, notifications, reflections, teach, voice_ws, gym, memory, learning
+from services import background
 
 # Configure logging
 logging.basicConfig(
@@ -33,6 +37,9 @@ async def lifespan(app: FastAPI):
     # STARTUP
     logger.info("Starting ReCall API...")
     
+    if settings.MIGRATE_ON_START:
+        await run_migrations()
+
     # Create database connection pool
     app.state.db_pool = await create_db_pool()
     logger.info("Database pool created")
@@ -41,14 +48,22 @@ async def lifespan(app: FastAPI):
     app.state.openai = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
     logger.info("OpenAI client initialized")
     
-    # Initialize FSRS scheduler with default parameters
-    app.state.scheduler = Scheduler()
-    logger.info("FSRS scheduler initialized")
-    
+    llm.set_call_log(app.state.db_pool)
+
+    # Scheduler with your saved target retention and personal parameters
+    app.state.scheduler = await load_scheduler(app.state.db_pool)
+
+    worker = asyncio.create_task(background.run(app)) if settings.BACKGROUND_JOBS else None
+
     yield
-    
+
     # SHUTDOWN
     logger.info("Shutting down ReCall API...")
+    if worker:
+        worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await worker
+    llm.set_call_log(None)
     await close_db_pool(app.state.db_pool)
     logger.info("Database pool closed")
 
@@ -65,7 +80,7 @@ app = FastAPI(
 # CORS middleware (allow Next.js frontend)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://localhost:3001"],
+    allow_origins=settings.allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -110,10 +125,6 @@ app.include_router(notifications.router, prefix="/api/notifications", tags=["not
 app.include_router(reflections.router, prefix="/api/reflections", tags=["reflections"])
 app.include_router(teach.router, prefix="/api/teach", tags=["teach"])
 app.include_router(gym.router, prefix="/api/gym", tags=["gym"])
+app.include_router(memory.router, prefix="/api/memory", tags=["memory"])
+app.include_router(learning.router, prefix="/api/learning", tags=["learning"])
 app.include_router(voice_ws.router, prefix="/ws", tags=["voice-ws"])
-
-
-# TODO: Mount routers in later steps
-# app.include_router(captures_router, prefix="/api/captures", tags=["captures"])
-# app.include_router(reviews_router, prefix="/api/reviews", tags=["reviews"])
-# app.include_router(stats_router, prefix="/api/stats", tags=["stats"])

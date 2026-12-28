@@ -55,7 +55,7 @@ class GraphService:
                     ep.capture_id,
                     ep.created_at
                 FROM extracted_points ep
-                WHERE ep.embedding IS NOT NULL
+                WHERE ep.embedding IS NOT NULL AND ep.superseded_at IS NULL
                 ORDER BY ep.created_at DESC
                 LIMIT $1
             """
@@ -212,6 +212,7 @@ class GraphService:
                 CROSS JOIN extracted_points b
                 WHERE a.id = $1
                   AND b.id != $1
+                  AND b.superseded_at IS NULL
                   AND a.embedding IS NOT NULL
                   AND b.embedding IS NOT NULL
                 ORDER BY similarity DESC

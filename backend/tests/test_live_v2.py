@@ -1,3 +1,9 @@
+# Runs against a live server on port 8000 and WRITES TO ITS DATABASE.
+import os as _os
+import sys as _sys
+if __name__ == "__main__" and _os.environ.get("RECALL_LIVE_TESTS") != "1":
+    _sys.exit("Set RECALL_LIVE_TESTS=1 to run this against the live server and its database.")
+
 """
 Focused live integration test for the critical voice review flow.
 Tests: HTTP API routes + voice session dispatch (real DB + real LLM).

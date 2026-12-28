@@ -214,7 +214,7 @@ async def test_evaluate_answer_completes_review():
 
 
 async def test_get_next_question_auto_advances():
-    """get_next_question should auto-rate skipped questions and advance."""
+    """get_next_question advances past an unanswered question without rating it."""
     mgr = make_manager()
     session = UnifiedVoiceSession()
     session.review_queue = [
@@ -239,14 +239,12 @@ async def test_get_next_question_auto_advances():
             session, "get_next_question", {}
         )
         result = json.loads(result_json)
-        # Give the fire-and-forget task a chance to run
-        await asyncio.sleep(0.1)
 
     assert session.review_index == 1, f"Index should be 1 (auto-advanced), got {session.review_index}"
-    assert FAKE_QUESTIONS[0].question_id in session.rated_question_ids, "Question 0 should be auto-rated"
+    mock_svc.rate.assert_not_called()
     assert "question_id" in result, f"Should return next question, got {result}"
     assert result["question_id"] == FAKE_QUESTIONS[1].question_id
-    print("  PASS: get_next_question auto-rates skipped question and advances")
+    print("  PASS: get_next_question skips without rating and advances")
 
 
 async def test_next_question_function():
