@@ -27,7 +27,6 @@ const typeFilters = [
 
 const stateFilters = [
   { key: -1, label: "All" },
-  { key: 0, label: "New" },
   { key: 1, label: "Learning" },
   { key: 2, label: "Review" },
   { key: 3, label: "Relearning" },
@@ -41,7 +40,6 @@ const sortOptions = [
 ] as const;
 
 const stateLabels: Record<number, string> = {
-  0: "New",
   1: "Learning",
   2: "Review",
   3: "Relearning",
@@ -69,6 +67,11 @@ export function QuestionBank() {
 
   // Detail modal
   const [detailId, setDetailId] = useState<string | null>(null);
+
+  // Other screens link straight to a question with ?id=
+  useEffect(() => {
+    setDetailId(new URLSearchParams(window.location.search).get("id"));
+  }, []);
 
   // Debounce search
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();

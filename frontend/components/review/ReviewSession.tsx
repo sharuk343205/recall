@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useEffect, useState, useCallback, useMemo } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useReviewSession } from "@/hooks/useReviewSession";
 import { useVoiceReview } from "@/hooks/useVoiceReview";
@@ -8,6 +9,7 @@ import { SessionHeader } from "./SessionHeader";
 import { ReviewProgressBar } from "./ProgressBar";
 import { QuestionCard } from "./QuestionCard";
 import { FeedbackCard } from "./FeedbackCard";
+import { NudgeCard } from "./NudgeCard";
 import { RatingButtons } from "./RatingButtons";
 import { SessionSummary } from "./SessionSummary";
 import { EmptyReviewState } from "./EmptyReviewState";
@@ -16,6 +18,7 @@ import { UpcomingQuestions } from "./UpcomingQuestions";
 import { LoadingSpinner } from "@/components/shared/LoadingSpinner";
 import { ErrorState } from "@/components/shared/ErrorState";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 
 export function ReviewSession() {
   const searchParams = useSearchParams();
@@ -24,6 +27,7 @@ export function ReviewSession() {
     () => categoriesParam ? categoriesParam.split(",").filter(Boolean) : undefined,
     [categoriesParam]
   );
+  const daily = searchParams.get("daily") === "1";
 
   const {
     state,
@@ -31,11 +35,13 @@ export function ReviewSession() {
     setAnswer,
     checkAnswer,
     submitRating,
-    skipQuestion,
-    retryQuestion,
+    nextQuestion,
+    markHintUsed,
+    tryAgain,
+    showAnswer,
     endSession,
     retryLoad,
-  } = useReviewSession(focusCategories);
+  } = useReviewSession({ focusCategories, daily });
 
   const voice = useVoiceReview();
 
@@ -63,6 +69,9 @@ export function ReviewSession() {
 
   // Voice: speak feedback when entering feedback phase
   useEffect(() => {
+    if (state.phase === "nudge" && state.nudge && voice.voiceEnabled) {
+      voice.speak(state.nudge);
+    }
     if (state.phase === "feedback" && state.evaluation && voice.voiceEnabled) {
       const feedbackText = state.evaluation.score === "correct"
         ? state.evaluation.feedback
@@ -99,7 +108,7 @@ export function ReviewSession() {
   useEffect(() => {
     if (state.phase === "question") {
       setTimeout(() => answerRef.current?.focus(), 100);
-    } else if (state.phase === "feedback") {
+    } else if (state.phase === "feedback" || state.phase === "nudge") {
       setTimeout(() => feedbackRef.current?.focus(), 100);
     } else if (state.phase === "complete" && state.sessionStats.answered > 0) {
       setTimeout(() => summaryRef.current?.focus(), 100);
@@ -114,12 +123,12 @@ export function ReviewSession() {
     }
   };
 
-  if (state.phase === "loading") {
-    return <LoadingSpinner message="Loading review questions..." />;
-  }
-
   if (state.error && state.questions.length === 0) {
     return <ErrorState message={state.error} onRetry={retryLoad} />;
+  }
+
+  if (state.phase === "loading") {
+    return <LoadingSpinner message="Loading review questions..." />;
   }
 
   if (state.phase === "complete" && state.sessionStats.answered === 0 && state.questions.length === 0) {
@@ -127,7 +136,7 @@ export function ReviewSession() {
   }
 
   if (state.phase === "complete") {
-    return <SessionSummary stats={state.sessionStats} headingRef={summaryRef} />;
+    return <SessionSummary daily={daily} stats={state.sessionStats} headingRef={summaryRef} />;
   }
 
   if (!currentQuestion) {
@@ -136,6 +145,7 @@ export function ReviewSession() {
 
   return (
     <div className="space-y-6">
+      {daily && <Badge variant="secondary">Daily session</Badge>}
       {focusCategories && focusCategories.length > 0 && (
         <div className="flex items-center gap-2">
           <Badge variant="secondary" className="gap-1">
@@ -177,11 +187,14 @@ export function ReviewSession() {
                 answerRef={answerRef}
                 onVoiceAnswer={voice.voiceEnabled && voice.isSpeechSupported ? handleVoiceAnswer : undefined}
                 isRecording={voice.isRecording}
+                nudge={state.nudge}
+                onHintUsed={markHintUsed}
               />
               <div className="flex justify-end mt-2">
                 <button
-                  onClick={skipQuestion}
+                  onClick={nextQuestion}
                   disabled={state.phase === "evaluating"}
+                  title="Leaves this question due"
                   className="text-xs text-muted-foreground hover:text-foreground transition-colors px-3 py-1.5 rounded-md hover:bg-muted"
                 >
                   Skip →
@@ -190,18 +203,36 @@ export function ReviewSession() {
             </div>
           )}
 
+          {state.phase === "nudge" && state.evaluation && (
+            <div className="animate-crossfade-in outline-none" ref={feedbackRef} tabIndex={-1}>
+              <NudgeCard
+                question={currentQuestion.question_text}
+                answer={state.currentAnswer}
+                nudge={state.nudge ?? ""}
+                isPartial={state.evaluation.score === "partial"}
+                onTryAgain={tryAgain}
+                onShowAnswer={showAnswer}
+              />
+            </div>
+          )}
+
           {(state.phase === "feedback" || state.phase === "rating") && state.evaluation && (
             <div className="space-y-6 animate-crossfade-in" ref={feedbackRef} tabIndex={-1}>
+              {state.error && (
+                <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive" role="alert">
+                  Your rating was not saved: {state.error} Please rate again.
+                </p>
+              )}
               <FeedbackCard evaluation={state.evaluation} />
 
               <RatingButtons
-                suggestedRating={state.evaluation.suggested_rating}
+                suggestedRating={state.evaluation.graded_by_ai ? state.evaluation.suggested_rating : undefined}
                 onRate={submitRating}
                 disabled={state.phase === "rating"}
               />
               <div className="flex justify-end">
                 <button
-                  onClick={skipQuestion}
+                  onClick={nextQuestion}
                   disabled={state.phase === "rating"}
                   className="text-xs text-muted-foreground hover:text-foreground transition-colors px-3 py-1.5 rounded-md hover:bg-muted"
                 >
@@ -214,7 +245,7 @@ export function ReviewSession() {
           {state.phase === "feedback" && !state.evaluation && state.error && (
             <div className="space-y-6 animate-crossfade-in" ref={feedbackRef} tabIndex={-1}>
               <div className="rounded-lg border border-yellow-200 dark:border-yellow-800 p-4 text-sm text-yellow-800 dark:text-yellow-200">
-                Evaluation failed — rate this one yourself based on how well you think you knew the answer.
+                {state.error} You can still rate this one yourself, or skip it.
               </div>
               <RatingButtons
                 onRate={submitRating}
@@ -227,10 +258,17 @@ export function ReviewSession() {
         <div className="flex flex-col items-center gap-3 py-8 animate-crossfade-in">
           {state.lastSchedule.is_leech && (
             <div className="w-full rounded-lg border border-red-200 dark:border-red-800 bg-red-50/50 dark:bg-red-950/20 p-3 text-center mb-2">
-              <p className="text-sm font-semibold text-red-700 dark:text-red-400">⚠️ Struggling with this one</p>
+              <p className="text-sm font-semibold text-red-700 dark:text-red-400">This question isn&apos;t working</p>
               <p className="text-xs text-red-600 dark:text-red-500 mt-1">
-                Failed {state.lastSchedule.fail_count} times — try breaking it into simpler parts or using a mnemonic
+                You&apos;ve missed it {state.lastSchedule.fail_count} times. Rewording it or splitting it into simpler
+                questions usually helps more than repeating it.
               </p>
+              <div className="mt-3 flex justify-center gap-2">
+                <Button asChild variant="outline" size="sm">
+                  <Link href={`/questions?id=${currentQuestion.question_id}`}>Edit question</Link>
+                </Button>
+                <Button size="sm" onClick={nextQuestion}>Continue</Button>
+              </div>
             </div>
           )}
           <div className="rounded-full bg-primary/10 p-3">
@@ -253,7 +291,7 @@ export function ReviewSession() {
         </div>
 
         {/* Sidebar: upcoming questions — hidden on mobile, sticky on desktop */}
-        {(state.phase === "question" || state.phase === "evaluating" || state.phase === "feedback" || state.phase === "rating") && (
+        {(state.phase === "question" || state.phase === "evaluating" || state.phase === "nudge" || state.phase === "feedback" || state.phase === "rating") && (
           <div className="hidden lg:block w-56 shrink-0">
             <div className="sticky top-24">
               <UpcomingQuestions questions={state.questions} currentIndex={state.currentIndex} />

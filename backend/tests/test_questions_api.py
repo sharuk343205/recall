@@ -1,3 +1,9 @@
+# Runs against a live server on port 8000 and WRITES TO ITS DATABASE.
+import os as _os
+import sys as _sys
+if __name__ == "__main__" and _os.environ.get("RECALL_LIVE_TESTS") != "1":
+    _sys.exit("Set RECALL_LIVE_TESTS=1 to run this against the live server and its database.")
+
 """
 Live integration tests for the Question Bank API.
 Tests all 7 endpoints against real DB (localhost:8000).

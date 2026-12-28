@@ -72,6 +72,18 @@ def make_evaluate_response(correct: bool) -> EvaluateResponse:
 
 # --- Tests ---
 
+async def _started_review_session() -> UnifiedVoiceSession:
+    """Build a session that has already started a review, for tests that need one."""
+    mgr = make_manager()
+    session = UnifiedVoiceSession()
+    with patch("services.voice_service.ReviewService") as MockRS:
+        MockRS.return_value.get_due = AsyncMock(return_value=DueResponse(
+            questions=FAKE_QUESTIONS, total_due=3
+        ))
+        await mgr.handle_function_call(session, "start_review_session", {"recent_only": False})
+    return session
+
+
 async def test_start_review_returns_first_question():
     """start_review_session should return first question with instruction."""
     mgr = make_manager()
@@ -98,8 +110,12 @@ async def test_start_review_returns_first_question():
     return session
 
 
-async def test_start_review_again_doesnt_reset(session: UnifiedVoiceSession):
+async def test_start_review_again_doesnt_reset(session: UnifiedVoiceSession | None = None):
     """Calling start_review_session again mid-review should NOT reset the queue."""
+    # Defaulted so pytest can collect this standalone; main() still chains the
+    # session through from the previous test when run as a script.
+    if session is None:
+        session = await _started_review_session()
     mgr = make_manager()
     # Advance index to simulate progress
     session.review_index = 1
@@ -198,7 +214,7 @@ async def test_evaluate_answer_completes_review():
 
 
 async def test_get_next_question_auto_advances():
-    """get_next_question should auto-rate skipped questions and advance."""
+    """get_next_question advances past an unanswered question without rating it."""
     mgr = make_manager()
     session = UnifiedVoiceSession()
     session.review_queue = [
@@ -223,14 +239,12 @@ async def test_get_next_question_auto_advances():
             session, "get_next_question", {}
         )
         result = json.loads(result_json)
-        # Give the fire-and-forget task a chance to run
-        await asyncio.sleep(0.1)
 
     assert session.review_index == 1, f"Index should be 1 (auto-advanced), got {session.review_index}"
-    assert FAKE_QUESTIONS[0].question_id in session.rated_question_ids, "Question 0 should be auto-rated"
+    mock_svc.rate.assert_not_called()
     assert "question_id" in result, f"Should return next question, got {result}"
     assert result["question_id"] == FAKE_QUESTIONS[1].question_id
-    print("  PASS: get_next_question auto-rates skipped question and advances")
+    print("  PASS: get_next_question skips without rating and advances")
 
 
 async def test_next_question_function():

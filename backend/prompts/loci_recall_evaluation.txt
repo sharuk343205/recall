@@ -20,3 +20,4 @@ Guidelines:
 - Emphasize that memory palaces improve with practice
 - If they scored well, celebrate and suggest they're ready to use this technique more
 - Keep it under 100 words
+- Plain text only, no markdown

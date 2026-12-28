@@ -12,11 +12,12 @@ import type { LociRecallResponse } from "@/types/loci";
 interface RecallTestProps {
   totalItems: number;
   onSubmit: (items: string[]) => void;
+  onRetry: () => void;
   result?: LociRecallResponse;
   disabled?: boolean;
 }
 
-export function RecallTest({ totalItems, onSubmit, result, disabled }: RecallTestProps) {
+export function RecallTest({ totalItems, onSubmit, onRetry, result, disabled }: RecallTestProps) {
   const [recalledItems, setRecalledItems] = useState<string[]>(
     Array(totalItems).fill("")
   );
@@ -29,7 +30,8 @@ export function RecallTest({ totalItems, onSubmit, result, disabled }: RecallTes
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSubmit(recalledItems.filter((item) => item.trim() !== ""));
+    // Blanks are sent too, so every answer keeps its position.
+    onSubmit(recalledItems.map((item) => item.trim()));
   };
 
   if (result) {
@@ -95,7 +97,10 @@ export function RecallTest({ totalItems, onSubmit, result, disabled }: RecallTes
             <div className="pt-4">
               <Button
                 variant="outline"
-                onClick={() => window.location.reload()}
+                onClick={() => {
+                  setRecalledItems(Array(totalItems).fill(""));
+                  onRetry();
+                }}
                 className="w-full"
               >
                 Try Again
@@ -140,7 +145,7 @@ export function RecallTest({ totalItems, onSubmit, result, disabled }: RecallTes
           </div>
 
           <Button type="submit" disabled={disabled} className="w-full">
-            Submit Recall
+            Check my answers
           </Button>
         </form>
       </CardContent>

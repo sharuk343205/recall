@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/shared/PageHeader";
 import { LociForm } from "@/components/loci/LociForm";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/hooks/use-toast";
+import { createLociSession } from "@/lib/api";
 import type { LociCreateRequest } from "@/types/loci";
 
 export default function CreateLociPage() {
@@ -15,19 +16,7 @@ export default function CreateLociPage() {
   const handleSubmit = async (data: LociCreateRequest) => {
     setLoading(true);
     try {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-      const response = await fetch(`${apiUrl}/api/loci/create`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
-      });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(errorText || "Failed to create memory palace");
-      }
-
-      const result = await response.json();
+      const result = await createLociSession(data);
       toast({
         title: "Memory palace created!",
         description: `${result.total_locations} items placed in ${result.palace_theme}`,

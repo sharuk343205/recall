@@ -50,6 +50,16 @@ const config: Config = {
           easy: "#3B82F6",
         },
       },
+      // components/ui uses the short Tailwind 4 names (data-checked:, data-horizontal:).
+      data: {
+        checked: 'state="checked"',
+        unchecked: 'state="unchecked"',
+        active: 'state="active"',
+        disabled: "disabled",
+        horizontal: 'orientation="horizontal"',
+        vertical: 'orientation="vertical"',
+      },
+      ringWidth: { 3: "3px" },
       borderRadius: {
         lg: "var(--radius)",
         md: "calc(var(--radius) - 2px)",

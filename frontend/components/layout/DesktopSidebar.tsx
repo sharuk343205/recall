@@ -1,6 +1,6 @@
 "use client";
 
-import { LayoutDashboard, Plus, Brain, Clock, Search, GraduationCap, Sunset, Mic, Settings, Castle, Activity, Network, ListChecks, BriefcaseBusiness } from "lucide-react";
+import { LayoutDashboard, Plus, Brain, Clock, Search, GraduationCap, Sunset, Mic, Settings, Castle, Activity, Network, ListChecks, Dumbbell, Sparkles } from "lucide-react";
 import { NavLink } from "./NavLink";
 
 interface DesktopSidebarProps {
@@ -23,12 +23,12 @@ export function DesktopSidebar({ dueCount }: DesktopSidebarProps) {
         <NavLink href="/capture" icon={Plus} label="Capture" />
         <NavLink href="/review" icon={Brain} label="Review" badge={dueCount} />
         <NavLink href="/questions" icon={ListChecks} label="Questions" />
-        <NavLink href="/interview" icon={BriefcaseBusiness} label="Interview Prep" />
 
         <p className="px-3 py-2 mt-3 text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">Learn</p>
         <NavLink href="/teach" icon={GraduationCap} label="Teach Me" />
         <NavLink href="/voice" icon={Mic} label="Voice Agent" />
         <NavLink href="/loci" icon={Castle} label="Memory Palace" />
+        <NavLink href="/gym" icon={Dumbbell} label="Memory Gym" />
 
         <p className="px-3 py-2 mt-3 text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">Explore</p>
         <NavLink href="/search" icon={Search} label="Search" />
@@ -38,6 +38,7 @@ export function DesktopSidebar({ dueCount }: DesktopSidebarProps) {
         <p className="px-3 py-2 mt-3 text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">Other</p>
         <NavLink href="/reflect" icon={Sunset} label="Reflect" />
         <NavLink href="/history" icon={Clock} label="History" />
+        <NavLink href="/memory" icon={Sparkles} label="Tidy up" />
         <div className="mt-auto pt-3 border-t border-border">
           <NavLink href="/settings" icon={Settings} label="Settings" />
         </div>

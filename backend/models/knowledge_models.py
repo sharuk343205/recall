@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field, field_validator
 class SearchRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)
     limit: int = Field(default=5, ge=1, le=20)
-    min_similarity: float = Field(default=0.3, ge=0.0, le=1.0)
+    min_similarity: float = Field(default=0.25, ge=0.0, le=1.0)
 
     @field_validator("query")
     @classmethod

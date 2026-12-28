@@ -1,16 +1,19 @@
 "use client";
 
 import { useReducer, useCallback, useEffect, useRef } from "react";
-import { getDueQuestions, evaluateAnswer, rateQuestion, startFocusSession } from "@/lib/api";
+import { getDailySession, getDueQuestions, evaluateAnswer, rateQuestion, startFocusSession } from "@/lib/api";
 import type { ReviewQuestion, EvaluateResponse, RateResponse } from "@/types/api";
 
-export type ReviewPhase = "loading" | "question" | "evaluating" | "feedback" | "rating" | "scheduled" | "complete";
+export type ReviewPhase = "loading" | "question" | "evaluating" | "nudge" | "feedback" | "rating" | "scheduled" | "complete";
 
 export interface ReviewSessionState {
   questions: ReviewQuestion[];
   currentIndex: number;
   phase: ReviewPhase;
   currentAnswer: string;
+  attempt: number;
+  hintUsed: boolean;
+  nudge: string | null;
   evaluation: EvaluateResponse | null;
   lastSchedule: RateResponse | null;
   sessionStats: {
@@ -32,19 +35,28 @@ type ReviewAction =
   | { type: "START_RATE" }
   | { type: "RATE_SUCCESS"; rating: 1 | 2 | 3 | 4; schedule: RateResponse }
   | { type: "ADVANCE_QUESTION" }
-  | { type: "SKIP_QUESTION" }
-  | { type: "RETRY_QUESTION" }
+  | { type: "USE_HINT" }
+  | { type: "TRY_AGAIN" }
+  | { type: "SHOW_ANSWER" }
   | { type: "RATE_ERROR"; error: string }
   | { type: "END_SESSION" }
   | { type: "SET_ERROR"; error: string };
+
+/** Everything that belongs to one question and is cleared when moving to the next. */
+const freshQuestion = {
+  currentAnswer: "",
+  attempt: 1,
+  hintUsed: false,
+  nudge: null,
+  evaluation: null,
+  lastSchedule: null,
+};
 
 const initialState: ReviewSessionState = {
   questions: [],
   currentIndex: 0,
   phase: "loading",
-  currentAnswer: "",
-  evaluation: null,
-  lastSchedule: null,
+  ...freshQuestion,
   sessionStats: {
     total: 0,
     answered: 0,
@@ -76,7 +88,14 @@ function reducer(state: ReviewSessionState, action: ReviewAction): ReviewSession
     case "START_EVALUATE":
       return { ...state, phase: "evaluating", error: null };
     case "EVALUATE_SUCCESS":
-      return { ...state, phase: "feedback", evaluation: action.evaluation, error: null };
+      // A first miss comes with a clue: offer a second try before showing the answer.
+      return {
+        ...state,
+        phase: action.evaluation.nudge ? "nudge" : "feedback",
+        nudge: action.evaluation.nudge,
+        evaluation: action.evaluation,
+        error: null,
+      };
     case "EVALUATE_ERROR":
       return { ...state, phase: "feedback", error: action.error, evaluation: null };
     case "START_RATE":
@@ -102,38 +121,18 @@ function reducer(state: ReviewSessionState, action: ReviewAction): ReviewSession
       const isComplete = nextIndex >= state.questions.length;
       return {
         ...state,
+        ...freshQuestion,
         currentIndex: isComplete ? state.currentIndex : nextIndex,
         phase: isComplete ? "complete" : "question",
-        currentAnswer: "",
-        evaluation: null,
-        lastSchedule: null,
         error: null,
       };
     }
-    case "SKIP_QUESTION": {
-      const nextIdx = state.currentIndex + 1;
-      const done = nextIdx >= state.questions.length;
-      return {
-        ...state,
-        currentIndex: done ? state.currentIndex : nextIdx,
-        phase: done ? "complete" : "question",
-        currentAnswer: "",
-        evaluation: null,
-        lastSchedule: null,
-        error: null,
-      };
-    }
-    case "RETRY_QUESTION": {
-      // Go back to question phase on the SAME question for re-attempt after teaching
-      return {
-        ...state,
-        phase: "question",
-        currentAnswer: "",
-        evaluation: null,
-        lastSchedule: null,
-        error: null,
-      };
-    }
+    case "USE_HINT":
+      return { ...state, hintUsed: true };
+    case "TRY_AGAIN":
+      return { ...state, phase: "question", attempt: state.attempt + 1, evaluation: null };
+    case "SHOW_ANSWER":
+      return { ...state, phase: "feedback" };
     case "RATE_ERROR":
       return { ...state, phase: "feedback", error: action.error };
     case "END_SESSION":
@@ -145,14 +144,16 @@ function reducer(state: ReviewSessionState, action: ReviewAction): ReviewSession
   }
 }
 
-export function useReviewSession(focusCategories?: string[]) {
+export function useReviewSession({ focusCategories, daily }: { focusCategories?: string[]; daily?: boolean }) {
   const [state, dispatch] = useReducer(reducer, initialState);
   const isSubmitting = useRef(false);
   const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Auto-advance from scheduled phase after 1.5s
+  // Auto-advance after 1.5s, except on a question that keeps failing: that message
+  // asks for a decision, so it waits.
+  const isLeech = state.lastSchedule?.is_leech ?? false;
   useEffect(() => {
-    if (state.phase === "scheduled") {
+    if (state.phase === "scheduled" && !isLeech) {
       advanceTimerRef.current = setTimeout(() => {
         dispatch({ type: "ADVANCE_QUESTION" });
       }, 1500);
@@ -160,13 +161,15 @@ export function useReviewSession(focusCategories?: string[]) {
         if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
       };
     }
-  }, [state.phase]);
+  }, [state.phase, isLeech]);
 
   const loadQuestions = useCallback(async () => {
     try {
       const data = focusCategories && focusCategories.length > 0
         ? await startFocusSession(focusCategories, 20)
-        : await getDueQuestions(20);
+        : daily
+          ? await getDailySession()
+          : await getDueQuestions(20);
       if (data.questions.length === 0) {
         dispatch({ type: "LOAD_EMPTY" });
       } else {
@@ -175,7 +178,7 @@ export function useReviewSession(focusCategories?: string[]) {
     } catch (err) {
       dispatch({ type: "SET_ERROR", error: err instanceof Error ? err.message : "Failed to load questions" });
     }
-  }, [focusCategories]);
+  }, [focusCategories, daily]);
 
   useEffect(() => {
     loadQuestions();
@@ -195,6 +198,8 @@ export function useReviewSession(focusCategories?: string[]) {
       const evaluation = await evaluateAnswer({
         question_id: question.question_id,
         user_answer: state.currentAnswer,
+        attempt: state.attempt,
+        hint_used: state.hintUsed,
       });
       dispatch({ type: "EVALUATE_SUCCESS", evaluation });
     } catch (err) {
@@ -205,7 +210,7 @@ export function useReviewSession(focusCategories?: string[]) {
     } finally {
       isSubmitting.current = false;
     }
-  }, [state.questions, state.currentIndex, state.currentAnswer]);
+  }, [state.questions, state.currentIndex, state.currentAnswer, state.attempt, state.hintUsed]);
 
   const submitRating = useCallback(
     async (rating: 1 | 2 | 3 | 4) => {
@@ -220,6 +225,10 @@ export function useReviewSession(focusCategories?: string[]) {
           rating,
           user_answer: state.currentAnswer,
           ai_feedback: state.evaluation?.feedback,
+          // Without AI grading there is no suggestion to compare the rating with.
+          suggested_rating: state.evaluation?.graded_by_ai ? state.evaluation.suggested_rating : undefined,
+          attempts: state.attempt,
+          hint_used: state.hintUsed,
         });
         dispatch({ type: "RATE_SUCCESS", rating, schedule });
         window.dispatchEvent(new CustomEvent("review-completed"));
@@ -232,25 +241,14 @@ export function useReviewSession(focusCategories?: string[]) {
         isSubmitting.current = false;
       }
     },
-    [state.questions, state.currentIndex, state.currentAnswer, state.evaluation]
+    [state.questions, state.currentIndex, state.currentAnswer, state.evaluation, state.attempt, state.hintUsed]
   );
 
-  const skipQuestion = useCallback(() => {
-    // Skip = rate as Easy (4) since user already knows it
-    const question = state.questions[state.currentIndex];
-    if (question) {
-      rateQuestion({
-        question_id: question.question_id,
-        rating: 4,
-      }).catch(() => {}); // fire-and-forget
-    }
-    dispatch({ type: "SKIP_QUESTION" });
-    window.dispatchEvent(new CustomEvent("review-completed"));
-  }, [state.questions, state.currentIndex]);
-
-  const retryQuestion = useCallback(() => {
-    dispatch({ type: "RETRY_QUESTION" });
-  }, []);
+  // Moves on without rating: a skipped question says nothing about memory, so it stays due.
+  const nextQuestion = useCallback(() => dispatch({ type: "ADVANCE_QUESTION" }), []);
+  const markHintUsed = useCallback(() => dispatch({ type: "USE_HINT" }), []);
+  const tryAgain = useCallback(() => dispatch({ type: "TRY_AGAIN" }), []);
+  const showAnswer = useCallback(() => dispatch({ type: "SHOW_ANSWER" }), []);
 
   const endSession = useCallback(() => {
     dispatch({ type: "END_SESSION" });
@@ -264,8 +262,10 @@ export function useReviewSession(focusCategories?: string[]) {
     setAnswer,
     checkAnswer,
     submitRating,
-    skipQuestion,
-    retryQuestion,
+    nextQuestion,
+    markHintUsed,
+    tryAgain,
+    showAnswer,
     endSession,
     retryLoad: loadQuestions,
   };

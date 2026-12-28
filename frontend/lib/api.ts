@@ -1,3 +1,4 @@
+import { request } from "@/lib/http";
 import type {
   DashboardStats,
   CaptureListItem,
@@ -22,19 +23,17 @@ import type {
   QuestionListResponse,
   QuestionDetail,
   QuestionStatsSummary,
-  StartInterviewResponse,
-  InterviewAnswerResponse,
-  InterviewSummary,
-  InterviewListResponse,
-  BehavioralCaptureResponse,
-  StarStoryListResponse,
-  StarStory,
-  PracticeQuestionResponse,
-  BehavioralEvaluation,
-  BehavioralCoverageResponse,
   TopicCoverageResponse,
   WeakCategoriesResponse,
   StreakInfoResponse,
+  GymSessionRequest,
+  GymSessionResponse,
+  GymStatsResponse,
+  LearningSettings,
+  GradingAgreement,
+  AiUsage,
+  MemorySuggestion,
+  RetiredFact,
 } from "@/types/api";
 import type {
   PushSubscriptionData,
@@ -58,67 +57,6 @@ import type {
   WeakAreasResponse,
   ActivityResponse,
 } from "@/types/analytics";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
-class ApiError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-  ) {
-    super(message);
-    this.name = "ApiError";
-  }
-}
-
-async function request<T>(
-  path: string,
-  options?: RequestInit,
-): Promise<T> {
-  const url = `${API_BASE}${path}`;
-  try {
-    const res = await fetch(url, {
-      headers: {
-        "Content-Type": "application/json",
-        ...options?.headers,
-      },
-      ...options,
-    });
-    
-    if (!res.ok) {
-      // Try to get error message from response
-      const contentType = res.headers.get("content-type");
-      let errorMessage = `Request failed with status ${res.status}`;
-      
-      if (contentType?.includes("application/json")) {
-        try {
-          const errorData = await res.json();
-          errorMessage = errorData.detail || errorData.message || errorMessage;
-        } catch {
-          // If JSON parsing fails, use status text
-          errorMessage = res.statusText || errorMessage;
-        }
-      } else {
-        // Non-JSON response (HTML error page, etc.)
-        errorMessage = `Server error (${res.status}). Please check if the backend is running correctly.`;
-      }
-      
-      throw new ApiError(res.status, errorMessage);
-    }
-    
-    // Check if response is JSON before parsing
-    const contentType = res.headers.get("content-type");
-    if (!contentType?.includes("application/json")) {
-      throw new Error("Expected JSON response but got " + contentType);
-    }
-    
-    return res.json();
-  } catch (err) {
-    if (err instanceof ApiError) throw err;
-    if (err instanceof Error) throw err;
-    throw new Error("Failed to connect to server. Check your connection.");
-  }
-}
 
 export async function fetchDashboardStats(): Promise<DashboardStats> {
   return request<DashboardStats>("/api/stats/dashboard");
@@ -150,6 +88,18 @@ export async function deleteCapture(id: string): Promise<void> {
   });
 }
 
+/** Process a capture again after a failure. Nothing is stored twice. */
+export async function retryCapture(id: string): Promise<CaptureResponse> {
+  return request<CaptureResponse>(`/api/captures/${encodeURIComponent(id)}/retry`, { method: "POST" });
+}
+
+export async function captureFile(file: File, whyItMatters?: string): Promise<CaptureResponse> {
+  const form = new FormData();
+  form.append("file", file);
+  if (whyItMatters) form.append("why_it_matters", whyItMatters);
+  return request<CaptureResponse>("/api/captures/file", { method: "POST", body: form });
+}
+
 export async function getAllTags(): Promise<TagItem[]> {
   return request<TagItem[]>("/api/captures/tags");
 }
@@ -165,6 +115,11 @@ export async function getDueQuestions(
   limit: number = 20,
 ): Promise<DueQuestionsResponse> {
   return request<DueQuestionsResponse>(`/api/reviews/due?limit=${limit}`);
+}
+
+/** A short, mixed set of due questions — about five minutes. */
+export async function getDailySession(limit: number = 10): Promise<DueQuestionsResponse> {
+  return request<DueQuestionsResponse>(`/api/reviews/daily?limit=${limit}`);
 }
 
 export async function evaluateAnswer(
@@ -303,6 +258,14 @@ export async function listLociSessions(): Promise<LociListItem[]> {
   return request<LociListItem[]>("/api/loci/");
 }
 
+export async function addLociToReviews(sessionId: string): Promise<{ capture_id: string }> {
+  return request(`/api/loci/${encodeURIComponent(sessionId)}/reviews`, { method: "POST" });
+}
+
+export async function deleteLociSession(sessionId: string): Promise<void> {
+  await request(`/api/loci/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+}
+
 // Knowledge Graph API
 export async function getGraphData(
   minSimilarity: number = 0.7,
@@ -323,15 +286,15 @@ export async function getAnalytics(): Promise<AnalyticsResponse> {
 }
 
 export async function getRetentionCurve(weeks: number = 12): Promise<RetentionCurveResponse> {
-  return request<RetentionCurveResponse>(`/api/stats/analytics/retention?weeks=${weeks}`);
+  return request<RetentionCurveResponse>(`/api/stats/retention-curve?weeks=${weeks}`);
 }
 
 export async function getWeakAreas(limit: number = 10): Promise<WeakAreasResponse> {
-  return request<WeakAreasResponse>(`/api/stats/analytics/weak-areas?limit=${limit}`);
+  return request<WeakAreasResponse>(`/api/stats/weak-areas?limit=${limit}`);
 }
 
 export async function getActivity(days: number = 90): Promise<ActivityResponse> {
-  return request<ActivityResponse>(`/api/stats/analytics/activity?days=${days}`);
+  return request<ActivityResponse>(`/api/stats/activity?days=${days}`);
 }
 
 // Question Bank
@@ -344,7 +307,7 @@ export async function listQuestions(params: {
   Object.entries(params).forEach(([k, v]) => {
     if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
   });
-  return request<QuestionListResponse>(`/api/questions?${qs.toString()}`);
+  return request<QuestionListResponse>(`/api/questions/?${qs.toString()}`);
 }
 
 export async function getQuestionDetail(id: string): Promise<QuestionDetail> {
@@ -371,82 +334,6 @@ export async function getQuestionStats(): Promise<QuestionStatsSummary> {
   return request<QuestionStatsSummary>(`/api/questions/stats/summary`);
 }
 
-// Interview APIs
-export async function startInterview(topic: string, difficulty: string, duration_minutes: number) {
-  return request<StartInterviewResponse>('/api/interviews/', {
-    method: 'POST',
-    body: JSON.stringify({ topic, difficulty, duration_minutes }),
-  });
-}
-
-export async function submitInterviewAnswer(interviewId: string, order: number, userAnswer: string) {
-  return request<InterviewAnswerResponse>(`/api/interviews/${encodeURIComponent(interviewId)}/answer/${order}`, {
-    method: 'POST',
-    body: JSON.stringify({ user_answer: userAnswer }),
-  });
-}
-
-export async function completeInterview(interviewId: string) {
-  return request<InterviewSummary>(`/api/interviews/${encodeURIComponent(interviewId)}/complete`, {
-    method: 'POST',
-  });
-}
-
-export async function listInterviews(topic?: string, limit = 10, offset = 0) {
-  const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
-  if (topic) params.set('topic', topic);
-  return request<InterviewListResponse>(`/api/interviews/?${params}`);
-}
-
-export async function getInterviewSummary(id: string) {
-  return request<InterviewSummary>(`/api/interviews/${encodeURIComponent(id)}/summary`);
-}
-
-// Behavioral APIs
-export async function captureBehavioral(narrative: string, competency: string) {
-  return request<BehavioralCaptureResponse>('/api/behavioral/capture', {
-    method: 'POST',
-    body: JSON.stringify({ narrative, competency }),
-  });
-}
-
-export async function listStories(competency?: string, limit = 20, offset = 0) {
-  const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
-  if (competency) params.set('competency', competency);
-  return request<StarStoryListResponse>(`/api/behavioral/stories?${params}`);
-}
-
-export async function getStory(id: string) {
-  return request<StarStory>(`/api/behavioral/stories/${encodeURIComponent(id)}`);
-}
-
-export async function updateStory(id: string, updates: Partial<StarStory>) {
-  return request<StarStory>(`/api/behavioral/stories/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    body: JSON.stringify(updates),
-  });
-}
-
-export async function deleteStory(id: string) {
-  return request<void>(`/api/behavioral/stories/${encodeURIComponent(id)}`, { method: 'DELETE' });
-}
-
-export async function getPracticeQuestion(competency?: string) {
-  const params = competency ? `?competency=${encodeURIComponent(competency)}` : '';
-  return request<PracticeQuestionResponse>(`/api/behavioral/practice${params}`);
-}
-
-export async function evaluateBehavioral(competency: string, question: string, answer: string) {
-  return request<BehavioralEvaluation>('/api/behavioral/practice/evaluate', {
-    method: 'POST',
-    body: JSON.stringify({ competency, question, user_answer: answer }),
-  });
-}
-
-export async function getBehavioralCoverage() {
-  return request<BehavioralCoverageResponse>('/api/behavioral/coverage');
-}
-
 // Stats APIs
 export async function getTopicCoverage() {
   return request<TopicCoverageResponse>('/api/stats/topic-coverage');
@@ -466,4 +353,69 @@ export async function startFocusSession(categories: string[], limit = 10) {
     method: 'POST',
     body: JSON.stringify({ categories, limit }),
   });
+}
+
+// Memory Gym
+export async function recordGymSession(data: GymSessionRequest): Promise<GymSessionResponse> {
+  return request<GymSessionResponse>('/api/gym/', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function getGymStats(): Promise<GymStatsResponse> {
+  return request<GymStatsResponse>('/api/gym/stats');
+}
+
+// Learning settings and quality checks
+export async function getLearningSettings(): Promise<LearningSettings> {
+  return request<LearningSettings>("/api/learning/settings");
+}
+
+export async function setTargetRetention(desiredRetention: number): Promise<LearningSettings> {
+  return request<LearningSettings>("/api/learning/settings", {
+    method: "PUT",
+    body: JSON.stringify({ desired_retention: desiredRetention }),
+  });
+}
+
+export async function tuneSchedule(): Promise<LearningSettings> {
+  return request<LearningSettings>("/api/learning/tune", { method: "POST" });
+}
+
+export async function resetTuning(): Promise<LearningSettings> {
+  return request<LearningSettings>("/api/learning/tune", { method: "DELETE" });
+}
+
+export async function getGradingAgreement(): Promise<GradingAgreement> {
+  return request<GradingAgreement>("/api/learning/grading");
+}
+
+export async function getAiUsage(days = 30): Promise<AiUsage> {
+  return request<AiUsage>(`/api/learning/ai-usage?days=${days}`);
+}
+
+// Memory upkeep
+export async function getMemorySuggestions(): Promise<MemorySuggestion[]> {
+  return request<MemorySuggestion[]>("/api/memory/suggestions");
+}
+
+/** keepId is the fact to keep; null keeps both. */
+export async function resolveSuggestion(id: string, keepId: string | null): Promise<void> {
+  await request(`/api/memory/suggestions/${encodeURIComponent(id)}/resolve`, {
+    method: "POST",
+    body: JSON.stringify({ keep_id: keepId }),
+  });
+}
+
+export async function getRetiredFacts(): Promise<RetiredFact[]> {
+  return request<RetiredFact[]>("/api/memory/history");
+}
+
+export async function restoreFact(id: string): Promise<void> {
+  await request(`/api/memory/facts/${encodeURIComponent(id)}/restore`, { method: "POST" });
+}
+
+export async function runTidy(): Promise<{ suggestions: number }> {
+  return request<{ suggestions: number }>("/api/memory/tidy", { method: "POST" });
 }

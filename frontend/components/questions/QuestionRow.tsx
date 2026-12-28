@@ -57,7 +57,7 @@ export function QuestionRow({ question, selected, onToggleSelect, onClickDetail,
   const [deleting, setDeleting] = useState(false);
 
   const typeColor = typeColors[question.question_type] || typeColors.recall;
-  const state = stateConfig[question.state] || stateConfig[0];
+  const state = (question.last_review && stateConfig[question.state]) || stateConfig[0];
   const due = formatDueRelative(question.due);
   const ratingColor = question.last_rating ? ratingColors[question.last_rating] || "" : "";
 

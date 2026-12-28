@@ -45,14 +45,22 @@ export function FeedbackCard({ evaluation }: FeedbackCardProps) {
       <CardContent className="pt-6 space-y-4">
         <div className="flex items-center justify-between">
           <div
-            className={cn("inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-semibold", config.className)}
+            className={cn(
+              "inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-semibold",
+              evaluation.graded_by_ai ? config.className : "border border-border bg-muted text-muted-foreground",
+            )}
             role="status"
-            aria-label={`Your answer was ${config.label.toLowerCase()}`}
           >
-            <span>{config.icon}</span>
-            <span>{config.label}</span>
+            {evaluation.graded_by_ai ? (
+              <>
+                <span aria-hidden>{config.icon}</span>
+                <span>{config.label}</span>
+              </>
+            ) : (
+              <span>Compare it yourself</span>
+            )}
           </div>
-          {evaluation.suggested_rating && ratingLabels[evaluation.suggested_rating] && (
+          {evaluation.graded_by_ai && ratingLabels[evaluation.suggested_rating] && (
             <span className={cn("text-xs font-medium", ratingLabels[evaluation.suggested_rating].className)}>
               AI suggests: {ratingLabels[evaluation.suggested_rating].label}
             </span>

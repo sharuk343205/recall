@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNotifications } from "@/hooks/useNotifications";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,7 +13,13 @@ import { Bell, BellOff, Send } from "lucide-react";
 export function NotificationSettings() {
   const { settings, isSubscribed, loading, permissionState, subscribe, unsubscribe, updateSettings, sendTest } = useNotifications();
   const { toast } = useToast();
-  const [reminderTime, setReminderTime] = useState(settings?.review_reminder_time || "09:00");
+  const [reminderTime, setReminderTime] = useState("09:00");
+
+  // Settings arrive after the first render.
+  const savedTime = settings?.review_reminder_time;
+  useEffect(() => {
+    if (savedTime) setReminderTime(savedTime.slice(0, 5));
+  }, [savedTime]);
 
   if (loading) {
     return (
@@ -89,7 +95,7 @@ export function NotificationSettings() {
     } catch (error) {
       toast({
         title: "Error",
-        description: "Failed to send test notification",
+        description: error instanceof Error ? error.message : "Failed to send test notification",
         variant: "destructive",
       });
     }

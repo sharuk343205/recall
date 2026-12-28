@@ -10,6 +10,7 @@ import { EmptyState } from "@/components/shared/EmptyState";
 import { Plus, Brain, TrendingUp } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { listLociSessions } from "@/lib/api";
 import type { LociListItem } from "@/types/loci";
 
 export default function LociPage() {
@@ -26,11 +27,7 @@ export default function LociPage() {
     setLoading(true);
     setError(null);
     try {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-      const response = await fetch(`${apiUrl}/api/loci/`);
-      if (!response.ok) throw new Error("Failed to fetch sessions");
-      const data = await response.json();
-      setSessions(data);
+      setSessions(await listLociSessions());
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load sessions");
     } finally {

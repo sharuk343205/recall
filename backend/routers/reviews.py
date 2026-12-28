@@ -1,6 +1,7 @@
 """
 Reviews router — due questions, answer evaluation, FSRS rating, focus sessions.
 GET  /due           → get questions due for review
+GET  /daily         → the short daily session
 POST /evaluate      → evaluate user's answer with LLM
 POST /rate          → apply FSRS rating (user's final choice)
 POST /focus-session → start a focused review on weak categories
@@ -12,7 +13,7 @@ from models.review_models import (
     RateRequest, RateResponse,
 )
 from models.analytics_models import FocusSessionRequest
-from services.review_service import ReviewService
+from services.review_service import DAILY_CARDS, ReviewService
 
 router = APIRouter()
 
@@ -29,6 +30,20 @@ async def get_due_questions(
         scheduler=request.app.state.scheduler,
     )
     return await service.get_due(limit)
+
+
+@router.get("/daily", response_model=DueResponse)
+async def get_daily_session(
+    request: Request,
+    limit: int = Query(default=DAILY_CARDS, ge=1, le=30),
+):
+    """A five-minute session: what is closest to being forgotten, with topics mixed."""
+    service = ReviewService(
+        db_pool=request.app.state.db_pool,
+        openai_client=request.app.state.openai,
+        scheduler=request.app.state.scheduler,
+    )
+    return await service.get_daily(limit)
 
 
 @router.post("/evaluate", response_model=EvaluateResponse, dependencies=[Depends(rate_limit(30))])
@@ -67,4 +82,4 @@ async def focus_session(body: FocusSessionRequest, request: Request):
         openai_client=request.app.state.openai,
         scheduler=request.app.state.scheduler,
     )
-    return await service.get_focus_session(body.categories, body.limit)
+    return await service.get_due(body.limit, body.categories)

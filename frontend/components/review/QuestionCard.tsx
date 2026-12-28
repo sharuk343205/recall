@@ -17,6 +17,8 @@ interface QuestionCardProps {
   answerRef?: RefObject<HTMLTextAreaElement>;
   onVoiceAnswer?: () => void;
   isRecording?: boolean;
+  nudge?: string | null;
+  onHintUsed: () => void;
 }
 
 export function QuestionCard({
@@ -28,6 +30,8 @@ export function QuestionCard({
   answerRef,
   onVoiceAnswer,
   isRecording,
+  nudge,
+  onHintUsed,
 }: QuestionCardProps) {
   const [showHint, setShowHint] = useState(false);
 
@@ -46,11 +50,14 @@ export function QuestionCard({
           {question.mnemonic_hint && (
             <div>
               <button
-                onClick={() => setShowHint(!showHint)}
+                onClick={() => {
+                  setShowHint(!showHint);
+                  onHintUsed();
+                }}
                 className="flex items-center gap-2 text-sm text-primary/70 hover:text-primary transition-colors"
               >
                 <Lightbulb className="h-4 w-4" />
-                <span>{showHint ? "Hide hint" : "Show hint"}</span>
+                <span>{showHint ? "Hide hint" : "Stuck? Try recalling first, then reveal a hint"}</span>
                 {showHint ? (
                   <ChevronUp className="h-3 w-3" />
                 ) : (
@@ -66,6 +73,12 @@ export function QuestionCard({
           )}
         </CardContent>
       </Card>
+
+      {nudge && (
+        <p className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm">
+          <span className="font-medium">Clue:</span> {nudge}
+        </p>
+      )}
 
       <div className="space-y-3">
         <div className="flex items-center justify-between">

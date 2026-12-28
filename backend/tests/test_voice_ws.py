@@ -24,7 +24,6 @@ from routers.voice_ws import (
     _MAX_SESSIONS_PER_HOUR,
     _MAX_CONCURRENT_PER_IP,
     _TRANSCRIPT_BUFFER_MAX,
-    VALID_MODES,
 )
 
 
@@ -151,12 +150,16 @@ class TestRateLimiting:
 # =========================================================================
 
 class TestModeValidation:
-    def test_valid_modes(self):
-        assert VALID_MODES == {"capture", "review", "teach"}
+    """
+    The voice agent used to take a `mode` query param (capture/review/teach) validated
+    against VALID_MODES. It was replaced by a single unified session that picks the
+    behaviour itself, so there is no mode to validate — see UNIFIED_FUNCTIONS in
+    services/voice_service.py.
+    """
 
-    def test_invalid_mode_not_in_set(self):
-        assert "hack" not in VALID_MODES
-        assert "" not in VALID_MODES
+    @pytest.mark.skip(reason="mode param removed in the unified-voice-session refactor")
+    def test_valid_modes(self):
+        pass
 
 
 # =========================================================================
@@ -169,8 +172,8 @@ class TestTranscriptBuffer:
 
     def test_buffer_accumulation_capped(self):
         """Simulate transcript accumulation with cap."""
-        from services.voice_service import VoiceSession
-        session = VoiceSession(mode="capture")
+        from services.voice_service import UnifiedVoiceSession
+        session = UnifiedVoiceSession()
 
         # Fill buffer to near cap
         session.transcript_buffer = "x" * 99_990
@@ -282,9 +285,8 @@ class TestSessionLifecycle:
     """Test session creation and state initialization."""
 
     def test_session_defaults(self):
-        from services.voice_service import VoiceSession
-        session = VoiceSession()
-        assert session.mode == "capture"
+        from services.voice_service import UnifiedVoiceSession
+        session = UnifiedVoiceSession()
         assert session.transcript_buffer == ""
         assert session.review_queue == []
         assert session.review_index == 0
@@ -293,8 +295,8 @@ class TestSessionLifecycle:
         assert session.capture_processed is False
 
     def test_session_id_is_valid_uuid(self):
-        from services.voice_service import VoiceSession
+        from services.voice_service import UnifiedVoiceSession
         import uuid
-        session = VoiceSession()
+        session = UnifiedVoiceSession()
         parsed = uuid.UUID(session.session_id)
         assert str(parsed) == session.session_id

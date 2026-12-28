@@ -17,14 +17,15 @@ export function MobileTabBar({ dueCount }: MobileTabBarProps) {
 
   const moreItems = [
     { href: "/questions", label: "Questions" },
-    { href: "/interview", label: "Interview Prep" },
     { href: "/teach", label: "Teach Me" },
     { href: "/voice", label: "Voice Agent" },
     { href: "/reflect", label: "Reflect" },
     { href: "/loci", label: "Memory Palace" },
+    { href: "/gym", label: "Memory Gym" },
     { href: "/graph", label: "Knowledge Graph" },
     { href: "/analytics", label: "Analytics" },
     { href: "/search", label: "Search" },
+    { href: "/memory", label: "Tidy up" },
     { href: "/settings", label: "Settings" },
   ];
 

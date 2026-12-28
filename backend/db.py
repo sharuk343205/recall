@@ -19,12 +19,14 @@ async def create_db_pool() -> asyncpg.Pool:
     Returns:
         asyncpg.Pool: Database connection pool
     """
+    options = {"server_settings": {"timezone": settings.TIMEZONE}} if settings.TIMEZONE else {}
     pool = await asyncpg.create_pool(
         dsn=settings.DATABASE_URL,
         min_size=2,
         max_size=10,
         command_timeout=60,
         init=_init_connection,
+        **options,
     )
     return pool
 

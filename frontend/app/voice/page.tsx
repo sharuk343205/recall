@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState, useEffect } from "react";
+import { useCallback, useState, useEffect, useRef } from "react";
 import { useVoiceAgent } from "@/hooks/useVoiceAgent";
 import { VoiceOrb } from "@/components/voice/VoiceOrb";
 import { VoiceTranscript } from "@/components/voice/VoiceTranscript";
@@ -46,85 +46,51 @@ export default function VoicePage() {
     correct_answer: string;
   } | null>(null);
 
+  // A missed question is rated on the first try; the second try is practice only.
+  const retryingRef = useRef(false);
+
   useEffect(() => {
     if (!lastFunctionResult) return;
     const { name, result: r } = lastFunctionResult;
+    if (r.error) return;
 
-    // Track evaluation results
     if (name === "evaluate_answer") {
       setLastEval({
         score: (r.score as string) || "",
         feedback: (r.feedback as string) || "",
         correct_answer: (r.correct_answer as string) || "",
       });
-      // Dispatch review-completed for due count update (not on retry)
-      if (!r.retry_question) {
-        window.dispatchEvent(new CustomEvent("review-completed"));
-      }
+      if (!retryingRef.current) window.dispatchEvent(new CustomEvent("review-completed"));
+      retryingRef.current = Boolean(r.retry_question);
+    } else {
+      retryingRef.current = false;
     }
 
-    // next_question also rates the skipped question — decrement due count
-    if ((name === "get_next_question" || name === "next_question") && !r.done) {
-      window.dispatchEvent(new CustomEvent("review-completed"));
-    }
+    // Starting a review, moving on and skipping all carry the next question, in
+    // slightly different places.
+    const started = r.first_question as Record<string, unknown> | undefined;
+    const next = started ?? (r.next_question as Record<string, unknown> | undefined) ?? (r.question_number ? r : undefined);
 
-    if (name === "start_review_session") {
-      setLastEval(null);
-      const due = (r.due_count as number) || 0;
-      if (due > 0 && r.first_question) {
-        const fq = r.first_question as Record<string, unknown>;
-        const first: VoiceReviewItem = {
-          question_id: (fq.question_id as string) || "q-1",
-          question_text: (fq.question_text as string) || "",
-          question_type: (fq.question_type as string) || "recall",
-          question_number: 1,
-        };
-        const upcoming = ((r.upcoming_questions || r.questions) as Array<Record<string, unknown>>) || [];
-        const items: VoiceReviewItem[] = [
-          first,
-          ...upcoming.slice(0, 3).map((q, i) => ({
-            question_id: (q.question_id as string) || `q-${i + 2}`,
-            question_text: (q.question_text as string) || "",
-            question_type: (q.question_type as string) || "recall",
-            question_number: i + 2,
-          })),
-        ];
-        setReviewQueue(items);
-        setReviewCurrent(1);
-        setReviewTotal(due);
-        setReviewActive(true);
-      } else {
-        setReviewActive(false);
-        setReviewQueue([]);
-      }
-    } else if (name === "get_next_question") {
-      const qNum = (r.question_number as number) || 0;
-      const total = (r.total_questions as number) || reviewTotal;
-      setReviewCurrent(qNum);
-      setReviewTotal(total);
-
-      if (r.done) {
-        setReviewActive(false);
-        setReviewQueue([]);
-      } else if (r.question_text) {
-        setReviewQueue((prev) => {
-          const exists = prev.some((item) => item.question_number === qNum);
-          if (!exists) {
-            return [
-              ...prev,
-              {
-                question_id: (r.question_id as string) || `q-${qNum}`,
-                question_text: (r.question_text as string) || "",
-                question_type: (r.question_type as string) || "recall",
-                question_number: qNum,
-              },
-            ];
-          }
-          return prev;
-        });
-      }
+    if (r.done) {
+      setReviewActive(false);
+      setReviewQueue([]);
+    } else if (next) {
+      const item: VoiceReviewItem = {
+        question_id: next.question_id as string,
+        question_text: (next.question_text as string) || "",
+        question_type: (next.question_type as string) || "recall",
+        question_number: (next.question_number as number) || 1,
+      };
+      if (started) setLastEval(null);
+      setReviewQueue((prev) => [
+        ...(started ? [] : prev.filter((q) => q.question_id !== item.question_id)),
+        item,
+      ].slice(-4));
+      setReviewCurrent(item.question_number);
+      setReviewTotal((total) => (next.total_questions as number) || total);
+      setReviewActive(true);
     }
-  }, [lastFunctionResult, reviewTotal]);
+  }, [lastFunctionResult]);
 
   // Reset queue when session ends
   useEffect(() => {

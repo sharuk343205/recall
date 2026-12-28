@@ -80,7 +80,7 @@ async def list_all_questions(
     offset: int = Query(default=0, ge=0),
     search: str | None = Query(default=None, max_length=200),
     question_type: str | None = Query(default=None),
-    state: int | None = Query(default=None, ge=0, le=3),
+    state: int | None = Query(default=None, ge=1, le=3),
     sort: str = Query(default="created_at"),
     order: str = Query(default="desc"),
     capture_id: str | None = Query(default=None),
@@ -151,6 +151,7 @@ async def get_single_question(question_id: str, request: Request):
         review_logs=[
             ReviewLogEntry(
                 rating=log["rating"],
+                suggested_rating=log.get("suggested_rating"),
                 user_answer=log.get("user_answer"),
                 ai_feedback=log.get("ai_feedback"),
                 reviewed_at=_serialize_dt(log["reviewed_at"]),
@@ -210,7 +211,7 @@ async def reschedule(question_id: str, body: RescheduleRequest, request: Request
 
     if body.action == "reset":
         result = await reschedule_question(
-            request.app.state.db_pool, question_id, due=now, state=0, step=0,
+            request.app.state.db_pool, question_id, due=now, reset=True,
         )
     elif body.action == "review_now":
         result = await reschedule_question(

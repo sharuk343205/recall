@@ -1,66 +1,42 @@
-// Options page script for ReCall extension
+import { callApi, getSettings } from './api.js';
 
-document.addEventListener('DOMContentLoaded', async () => {
-  const form = document.getElementById('settings-form');
-  const apiUrlInput = document.getElementById('api-url');
-  const authTokenInput = document.getElementById('auth-token');
-  const testBtn = document.getElementById('test-connection');
-  const status = document.getElementById('status');
+const apiUrlInput = document.getElementById('api-url');
+const authTokenInput = document.getElementById('auth-token');
+const status = document.getElementById('status');
 
-  // Load saved settings
-  const settings = await chrome.storage.sync.get(['apiUrl', 'authToken']);
-  apiUrlInput.value = settings.apiUrl || 'http://localhost:8000';
-  authTokenInput.value = settings.authToken || '';
+const saved = await getSettings();
+apiUrlInput.value = saved.apiUrl;
+authTokenInput.value = saved.authToken;
 
-  // Save settings
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    
-    await chrome.storage.sync.set({
-      apiUrl: apiUrlInput.value.trim(),
-      authToken: authTokenInput.value.trim(),
-    });
+document.getElementById('settings-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  let origin;
+  try {
+    origin = new URL(apiUrlInput.value.trim()).origin;
+  } catch {
+    showStatus('Enter a full address, such as http://localhost:8000', 'error');
+    return;
+  }
+  // Chrome asks once for any server other than this computer. Must come first:
+  // it is only allowed straight after a click.
+  const allowed = await chrome.permissions.request({ origins: [`${origin}/*`] });
+  if (!allowed) {
+    showStatus('Chrome needs your permission to reach that server.', 'error');
+    return;
+  }
 
-    showStatus('Settings saved successfully!', 'success');
-  });
-
-  // Test connection
-  testBtn.addEventListener('click', async () => {
-    const apiUrl = apiUrlInput.value.trim();
-    const authToken = authTokenInput.value.trim();
-
-    if (!apiUrl) {
-      showStatus('Please enter an API URL', 'error');
-      return;
-    }
-
-    try {
-      const headers = { 'Content-Type': 'application/json' };
-      if (authToken) {
-        headers['Authorization'] = `Bearer ${authToken}`;
-      }
-
-      const response = await fetch(`${apiUrl}/`, { headers });
-      
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      const data = await response.json();
-      showStatus(`Connection successful! ${data.message || 'Connected to ReCall API'}`, 'success');
-    } catch (error) {
-      showStatus(`Connection failed: ${error.message}`, 'error');
-    }
-  });
+  const settings = { apiUrl: origin, authToken: authTokenInput.value.trim() };
+  await chrome.storage.local.set(settings);
+  try {
+    await callApi('/api/stats/dashboard', {}, settings);
+    showStatus('Saved and connected.', 'success');
+  } catch (error) {
+    showStatus(`Saved, but: ${error.message}`, 'error');
+  }
 });
 
 function showStatus(message, type) {
-  const status = document.getElementById('status');
   status.textContent = message;
   status.className = type;
   status.style.display = 'block';
-
-  setTimeout(() => {
-    status.style.display = 'none';
-  }, 5000);
 }

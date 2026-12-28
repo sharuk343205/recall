@@ -5,18 +5,28 @@ export interface DashboardStats {
   streak_days: number;
   total_captures: number;
   total_questions: number;
-  retention_rate: number;
+  retention_rate: number | null;
   reviews_today: number;
+  failed_captures: number;
+  open_suggestions: number;
   reflection_completed_today: boolean;
   reflection_streak: number;
-  active_teach_session: string | null;
+  active_teach_session: { session_id: string; topic: string } | null;
 }
+
+export type CaptureStatus =
+  | "complete"
+  | "no_facts"
+  | "extraction_failed"
+  | "questions_failed"
+  | "pending";
 
 export interface CaptureListItem {
   id: string;
   raw_text: string;
   source_type: string;
   facts_count: number;
+  status: CaptureStatus;
   tags: string[];
   created_at: string;
 }
@@ -26,6 +36,9 @@ export interface Fact {
   content: string;
   content_type: string;
   created_at: string;
+  also_seen: number;
+  from_other_capture: boolean;
+  replaced_by: string | null;
 }
 
 export interface Question {
@@ -44,6 +57,9 @@ export interface CaptureDetail {
   raw_text: string;
   source_type: string;
   why_it_matters?: string;
+  source_url: string | null;
+  status: CaptureStatus;
+  next_retry_at: string | null;
   tags: string[];
   created_at: string;
   facts: Fact[];
@@ -67,7 +83,10 @@ export interface CaptureResponse {
   capture_id: string;
   facts_count: number;
   questions_count: number;
-  status: "complete" | "no_facts" | "extraction_failed";
+  duplicates_count: number;
+  replaced_count: number;
+  conflicts_count: number;
+  status: "complete" | "no_facts" | "extraction_failed" | "questions_failed";
   processing_time_ms: number;
   message?: string;
 }
@@ -78,6 +97,7 @@ export interface ReviewQuestion {
   question_type: string;
   mnemonic_hint?: string;
   technique_used?: string;
+  category?: string | null;
 }
 
 export interface DueQuestionsResponse {
@@ -88,6 +108,8 @@ export interface DueQuestionsResponse {
 export interface EvaluateRequest {
   question_id: string;
   user_answer: string;
+  attempt?: number;
+  hint_used?: boolean;
 }
 
 export interface EvaluateResponse {
@@ -95,6 +117,8 @@ export interface EvaluateResponse {
   score: "correct" | "partial" | "wrong";
   feedback: string;
   suggested_rating: number;
+  nudge: string | null; // a clue for a second try; only after a first miss
+  graded_by_ai: boolean;
 }
 
 export interface RateRequest {
@@ -102,6 +126,9 @@ export interface RateRequest {
   rating: number;
   user_answer?: string;
   ai_feedback?: string;
+  suggested_rating?: number;
+  attempts?: number;
+  hint_used?: boolean;
 }
 
 export interface RateResponse {
@@ -213,6 +240,7 @@ export interface ReflectionListItem {
 export interface URLCaptureRequest {
   url: string;
   why_it_matters?: string;
+  tags?: string[];
 }
 
 // Question Bank
@@ -244,6 +272,7 @@ export interface QuestionDetail extends QuestionListItem {
 
 export interface ReviewLogEntry {
   rating: number;
+  suggested_rating: number | null;
   user_answer?: string;
   ai_feedback?: string;
   reviewed_at: string;
@@ -261,139 +290,6 @@ export interface QuestionStatsSummary {
   avg_difficulty?: number;
   avg_stability?: number;
   most_failed: { id: string; question_text: string; accuracy_rate: number }[];
-}
-
-// Interview types
-export interface InterviewQuestion {
-  question_id: string | null;
-  question_text: string;
-  question_order: number;
-}
-
-export interface StartInterviewResponse {
-  interview_id: string;
-  topic: string;
-  difficulty: string;
-  duration_minutes: number;
-  total_questions: number;
-  first_question: InterviewQuestion;
-}
-
-export interface InterviewAnswerResponse {
-  score: number;
-  feedback: string;
-  follow_up_question: string | null;
-  next_question: InterviewQuestion | null;
-  done: boolean;
-}
-
-export interface InterviewSummary {
-  interview_id: string;
-  topic: string;
-  difficulty: string;
-  overall_score: number;
-  total_questions: number;
-  correct_count: number;
-  partial_count: number;
-  wrong_count: number;
-  strengths: string[];
-  weaknesses: string[];
-  improvement_tips: string[];
-  answers: Array<{
-    question_text: string;
-    user_answer: string | null;
-    score: number | null;
-    feedback: string | null;
-  }>;
-  duration_seconds: number | null;
-}
-
-export interface InterviewListItem {
-  id: string;
-  topic: string;
-  difficulty: string;
-  overall_score: number | null;
-  total_questions: number;
-  correct_count: number;
-  status: string;
-  started_at: string;
-  completed_at: string | null;
-}
-
-export interface InterviewListResponse {
-  interviews: InterviewListItem[];
-  total: number;
-}
-
-// Behavioral types
-export interface StarStory {
-  id: string;
-  capture_id: string | null;
-  title: string;
-  situation: string;
-  task: string;
-  action: string;
-  result: string;
-  competency: string;
-  strength_rating: number;
-  times_practiced: number;
-  last_practiced_at: string | null;
-  created_at: string;
-}
-
-export interface StarStoryListItem {
-  id: string;
-  title: string;
-  competency: string;
-  strength_rating: number;
-  times_practiced: number;
-  created_at: string;
-}
-
-export interface StarStoryListResponse {
-  stories: StarStoryListItem[];
-  total: number;
-}
-
-export interface BehavioralCaptureResponse {
-  story_id: string;
-  capture_id: string;
-  title: string;
-  situation: string;
-  task: string;
-  action: string;
-  result: string;
-  competency: string;
-  strength_rating: number;
-}
-
-export interface PracticeQuestionResponse {
-  question: string;
-  competency: string;
-  tips: string;
-}
-
-export interface BehavioralEvaluation {
-  situation_score: number;
-  task_score: number;
-  action_score: number;
-  result_score: number;
-  overall_score: number;
-  feedback: string;
-  suggestions: string[];
-}
-
-export interface CompetencyCoverage {
-  competency: string;
-  story_count: number;
-  avg_strength: number | null;
-  last_practiced: string | null;
-}
-
-export interface BehavioralCoverageResponse {
-  competencies: CompetencyCoverage[];
-  total_competencies: number;
-  covered_competencies: number;
 }
 
 // Topic coverage types
@@ -443,4 +339,102 @@ export interface StreakInfoResponse {
 export interface FocusSessionRequest {
   categories: string[];
   limit: number;
+}
+
+// Memory Gym
+export type GymExercise =
+  | "dual_n_back"
+  | "span"
+  | "math_ladder"
+  | "pattern"
+  | "name_face";
+
+export interface GymSessionRequest {
+  exercise: GymExercise;
+  score: number;
+  max_score?: number | null;
+  level?: number | null;
+  duration_seconds?: number | null;
+  detail?: Record<string, unknown> | null;
+}
+
+export interface GymSessionResponse {
+  session_id: string;
+  created_at: string;
+  is_best: boolean;
+}
+
+export interface GymExerciseStat {
+  exercise: GymExercise;
+  best_score: number;
+  best_level: number | null;
+  sessions: number;
+  last_played_at: string | null;
+}
+
+export interface GymStatsResponse {
+  total_sessions: number;
+  exercises: GymExerciseStat[];
+}
+
+// Learning settings and quality checks
+export interface LearningSettings {
+  desired_retention: number;
+  personalised: boolean;
+  tuned_at: string | null;
+  tuned_on_reviews: number | null;
+  reviews: number;
+  reviews_needed: number;
+}
+
+export interface GradingAgreement {
+  answers: number;
+  answers_needed: number;
+  exact_match: number | null;
+  pass_fail_match: number | null;
+  too_strict: number;
+  too_generous: number;
+  kappa: number | null;
+  disagreements: {
+    id: string;
+    question_text: string;
+    answer_text: string;
+    user_answer: string | null;
+    suggested_rating: number;
+    rating: number;
+  }[];
+}
+
+export interface AiUsage {
+  days: number;
+  by_purpose: {
+    purpose: string;
+    model: string;
+    calls: number;
+    failures: number;
+    input_tokens: number;
+    output_tokens: number;
+    avg_ms: number | null;
+  }[];
+}
+
+// Memory upkeep
+export interface MemorySuggestion {
+  id: string;
+  kind: "duplicate" | "conflict";
+  reason: string;
+  keep_id: string;
+  keep_content: string;
+  keep_created_at: string;
+  other_id: string;
+  other_content: string;
+  other_created_at: string;
+}
+
+export interface RetiredFact {
+  id: string;
+  content: string;
+  superseded_at: string;
+  superseded_reason: string | null;
+  replaced_by: string | null;
 }

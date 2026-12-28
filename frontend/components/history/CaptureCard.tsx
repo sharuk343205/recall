@@ -1,17 +1,12 @@
 import Link from "next/link";
 import { truncateText, formatRelativeDate } from "@/lib/utils";
-import { ChevronRight, FileText, Mic, Link as LinkIcon } from "lucide-react";
+import { sourceConfig, unfinishedLabel } from "@/lib/captureStatus";
+import { ChevronRight } from "lucide-react";
 import type { CaptureListItem } from "@/types/api";
 
 interface CaptureCardProps {
   capture: CaptureListItem;
 }
-
-const sourceConfig: Record<string, { label: string; icon: typeof FileText }> = {
-  text: { label: "Text", icon: FileText },
-  voice: { label: "Voice", icon: Mic },
-  url: { label: "URL", icon: LinkIcon },
-};
 
 export function CaptureCard({ capture }: CaptureCardProps) {
   const source = sourceConfig[capture.source_type] || sourceConfig.text;
@@ -26,12 +21,16 @@ export function CaptureCard({ capture }: CaptureCardProps) {
         <p className="text-sm font-medium leading-relaxed line-clamp-2">
           {truncateText(capture.raw_text, 150)}
         </p>
-        <div className="flex items-center gap-2 mt-2 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 mt-2 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2 py-0.5">
             <SourceIcon className="h-3 w-3" />
             {source.label}
           </span>
-          <span>{capture.facts_count} facts</span>
+          {unfinishedLabel[capture.status] ? (
+            <span className="font-medium text-yellow-700 dark:text-yellow-400">{unfinishedLabel[capture.status]}</span>
+          ) : (
+            <span>{capture.facts_count} facts</span>
+          )}
           <span>·</span>
           <span>{formatRelativeDate(capture.created_at)}</span>
           {capture.tags?.length > 0 && (

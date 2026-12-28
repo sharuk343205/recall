@@ -2,8 +2,8 @@
 
 import { useState, useRef, useCallback, useEffect } from "react";
 import { PCMPlayer } from "@/lib/audio-playback";
+import { API_BASE, socketProtocols } from "@/lib/http";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const WS_BASE = API_BASE.replace(/^http/, "ws");
 
 export type VoiceStatus = "idle" | "connecting" | "ready" | "active" | "error";
@@ -155,7 +155,7 @@ export function useVoiceAgent() {
         const wsUrl = `${WS_BASE}/ws/voice${qs ? `?${qs}` : ""}`;
 
         // Open WebSocket
-        const ws = new WebSocket(wsUrl);
+        const ws = new WebSocket(wsUrl, socketProtocols());
         wsRef.current = ws;
 
         ws.binaryType = "arraybuffer";
@@ -186,7 +186,7 @@ export function useVoiceAgent() {
         };
 
         ws.onerror = () => {
-          setError("WebSocket connection failed");
+          setError("Couldn't connect to the voice agent. Check that the backend is running, and the API key in Settings if it needs one.");
           setStatus("error");
           cleanup();
         };

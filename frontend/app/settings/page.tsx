@@ -1,4 +1,6 @@
 import { NotificationSettings } from "@/components/settings/NotificationSettings";
+import { ConnectionSettings } from "@/components/settings/ConnectionSettings";
+import { LearningSettings } from "@/components/settings/LearningSettings";
 import { ExportData } from "@/components/settings/ExportData";
 import { ThemeToggle } from "@/components/settings/ThemeToggle";
 
@@ -13,7 +15,9 @@ export default function SettingsPage() {
       </div>
 
       <ThemeToggle />
+      <LearningSettings />
       <NotificationSettings />
+      <ConnectionSettings />
       <ExportData />
     </div>
   );

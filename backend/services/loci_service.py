@@ -1,6 +1,7 @@
 """
 Method of Loci service - memory palace walkthrough generation and recall testing.
 """
+import difflib
 import logging
 import uuid
 import json
@@ -9,7 +10,9 @@ from fsrs import Scheduler
 import asyncpg
 
 from core import llm
-from services.capture_service import CaptureService
+from core.db_queries import insert_capture, insert_extracted_point, insert_question
+from core.fsrs_engine import card_to_db_dict, create_new_card
+from core.text_chunks import normalise
 from models.loci_models import (
     LociCreateRequest,
     LociCreateResponse,
@@ -23,6 +26,18 @@ from models.loci_models import (
 logger = logging.getLogger(__name__)
 
 
+def same_item(expected: str, recalled: str) -> bool:
+    """Same thing, allowing for case, articles, plurals and typos — but not other numbers."""
+    def words(text: str) -> list[str]:
+        return [w for w in normalise(text).split() if w not in {"a", "an", "the"}]
+
+    a, b = words(expected), words(recalled)
+    if [w for w in a if any(c.isdigit() for c in w)] != [w for w in b if any(c.isdigit() for c in w)]:
+        return False
+    left, right = " ".join(a), " ".join(b)
+    return left == right or difflib.SequenceMatcher(None, left, right).ratio() >= 0.8
+
+
 class LociService:
     def __init__(self, db_pool: asyncpg.Pool, openai_client: AsyncOpenAI, scheduler: Scheduler):
         self.db_pool = db_pool
@@ -30,59 +45,36 @@ class LociService:
         self.scheduler = scheduler
 
     async def create(self, request: LociCreateRequest) -> LociCreateResponse:
-        """Generate a memory palace walkthrough for the given items."""
-        # Generate walkthrough using LLM
+        """Generate a memory palace for the given items and put its stops up for review."""
         walkthrough = await llm.generate_loci_walkthrough(
-            self.openai,
-            request.items,
-            request.palace_theme,
+            self.openai, request.items, request.palace_theme,
         )
-        
-        # Build full narration
-        narration_parts = [walkthrough.introduction]
-        for loc in walkthrough.locations:
-            narration_parts.append(loc.narration)
-        narration_parts.append(walkthrough.conclusion)
-        full_narration = "\n\n".join(narration_parts)
-        
-        # Auto-create capture for FSRS scheduling
-        capture_service = CaptureService(self.db_pool, self.openai, self.scheduler)
-        items_text = "\n".join([f"{i+1}. {item}" for i, item in enumerate(request.items)])
-        capture_raw_text = f"{request.title}\n\n{items_text}"
-        
-        try:
-            from models.capture_models import CaptureRequest
-            capture_response = await capture_service.process(
-                CaptureRequest(
-                    raw_text=capture_raw_text,
-                    source_type="loci",
-                    why_it_matters=None,
-                )
-            )
-            capture_id = capture_response.capture_id if capture_response.status == "complete" else None
-        except Exception as e:
-            logger.error(f"Failed to create capture for loci: {e}")
-            capture_id = None
-        
-        # Store session in DB
-        session_id = str(uuid.uuid4())
+        if len(walkthrough.locations) != len(request.items):
+            raise ValueError("The palace came back incomplete. Please try again.")
+        # The items are the user's; never let the model reword them.
+        for i, (location, item) in enumerate(zip(walkthrough.locations, request.items)):
+            location.position, location.item = i + 1, item
+
+        full_narration = "\n\n".join([
+            walkthrough.introduction,
+            *(loc.narration for loc in walkthrough.locations),
+            walkthrough.conclusion,
+        ])
+
         async with self.db_pool.acquire() as conn:
-            await conn.execute(
+            session_id = str(await conn.fetchval(
                 """
-                INSERT INTO loci_sessions (
-                    id, title, items, palace_theme, walkthrough_json, full_narration, capture_id
-                )
-                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                INSERT INTO loci_sessions (title, items, palace_theme, walkthrough_json, full_narration)
+                VALUES ($1, $2, $3, $4, $5) RETURNING id
                 """,
-                uuid.UUID(session_id),
                 request.title,
                 json.dumps(request.items),
                 walkthrough.palace_theme,
                 json.dumps(walkthrough.model_dump()),
                 full_narration,
-                uuid.UUID(capture_id) if capture_id else None,
-            )
-        
+            ))
+        capture_id = await self.add_to_reviews(session_id)
+
         return LociCreateResponse(
             session_id=session_id,
             title=request.title,
@@ -92,6 +84,59 @@ class LociService:
             full_narration=full_narration,
             capture_id=capture_id,
         )
+
+    async def add_to_reviews(self, session_id: str) -> str | None:
+        """
+        Create one review question per stop ("In your palace X, what is at the front
+        door?"). No AI is needed: the palace already says what is where. Returns the
+        capture id; calling it again does nothing. None if the palace does not exist.
+        """
+        async with self.db_pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                "SELECT * FROM loci_sessions WHERE id = $1 FOR UPDATE", uuid.UUID(session_id),
+            )
+            if not row:
+                return None
+            if row["capture_id"]:
+                return str(row["capture_id"])
+
+            items = json.loads(row["items"])
+            stops = json.loads(row["walkthrough_json"])["locations"]
+            title = row["title"]
+            capture_id = await insert_capture(
+                conn, f"{title}\n\n" + "\n".join(f"{i}. {item}" for i, item in enumerate(items, 1)),
+                "loci", None,
+            )
+            for stop, item in zip(stops, items):
+                place = stop["location_name"]
+                point_id = await insert_extracted_point(
+                    conn, capture_id, f"In the memory palace “{title}”, {place} holds: {item}", "list",
+                )
+                await insert_question(
+                    conn, point_id, f"In your memory palace “{title}”, what is at {place}?", item,
+                    "recall", "visualization", None, card_to_db_dict(create_new_card()),
+                    category="memory_palace",
+                )
+            await conn.execute(
+                "UPDATE captures SET processing_status = 'complete', next_retry_at = NULL WHERE id = $1",
+                uuid.UUID(capture_id),
+            )
+            await conn.execute(
+                "UPDATE loci_sessions SET capture_id = $2 WHERE id = $1", row["id"], uuid.UUID(capture_id),
+            )
+        return capture_id
+
+    async def delete(self, session_id: str) -> bool:
+        """Delete a palace together with its review questions."""
+        async with self.db_pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                "DELETE FROM loci_sessions WHERE id = $1 RETURNING capture_id", uuid.UUID(session_id),
+            )
+            if row and row["capture_id"]:
+                await conn.execute(
+                    "DELETE FROM captures WHERE id = $1 AND source_type = 'loci'", row["capture_id"],
+                )
+        return row is not None
 
     async def get(self, session_id: str) -> LociCreateResponse | None:
         """Get a loci session by ID."""
@@ -138,42 +183,37 @@ class LociService:
         original_items = json.loads(row["items"])
         recalled_items = request.recalled_items
         
-        # Compare items (position-sensitive, case-insensitive)
+        # Compare items by position, forgiving small spelling differences
         details = []
         correct_count = 0
         
         for i, expected in enumerate(original_items):
-            recalled = recalled_items[i] if i < len(recalled_items) else None
-            correct = (
-                recalled is not None 
-                and recalled.strip().lower() == expected.strip().lower()
-            )
-            if correct:
-                correct_count += 1
-            
-            # Get location hint from walkthrough
-            location = session.walkthrough.locations[i]
-            location_hint = f"At {location.location_name}"
-            
+            recalled = (recalled_items[i].strip() or None) if i < len(recalled_items) else None
+            correct = recalled is not None and same_item(expected, recalled)
+            correct_count += correct
+            locations = session.walkthrough.locations
             details.append(
                 LociRecallDetail(
                     position=i + 1,
                     expected=expected,
                     recalled=recalled,
                     correct=correct,
-                    location_hint=location_hint,
+                    location_hint=f"At {locations[i].location_name}" if i < len(locations) else "",
                 )
             )
-        
-        # Generate feedback using LLM
-        feedback = await llm.evaluate_loci_recall(
-            self.openai,
-            original_items,
-            recalled_items,
-            correct_count,
-            len(original_items),
-        )
-        
+
+        try:
+            feedback = await llm.evaluate_loci_recall(
+                self.openai,
+                original_items,
+                [item.strip() or "(blank)" for item in recalled_items],
+                correct_count,
+                len(original_items),
+            )
+        except Exception as e:
+            logger.warning("Recall feedback unavailable: %s", e)
+            feedback = f"You recalled {correct_count} of {len(original_items)}. Walk the missed stops once more."
+
         # Update last_recall_score
         async with self.db_pool.acquire() as conn:
             await conn.execute(

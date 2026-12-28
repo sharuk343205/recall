@@ -12,6 +12,7 @@ class ReviewQuestion(BaseModel):
     question_type: str
     mnemonic_hint: str | None
     technique_used: str | None
+    category: str | None = None
 
 
 class DueResponse(BaseModel):
@@ -22,6 +23,8 @@ class DueResponse(BaseModel):
 class EvaluateRequest(BaseModel):
     question_id: str
     user_answer: str = Field(..., min_length=1, max_length=10000)
+    attempt: int = Field(default=1, ge=1, le=5)
+    hint_used: bool = False
 
     @field_validator("question_id")
     @classmethod
@@ -38,6 +41,8 @@ class EvaluateResponse(BaseModel):
     score: ScoreType
     feedback: str
     suggested_rating: int = Field(..., ge=1, le=4)
+    nudge: str | None = None    # a clue for a second try; only after a first miss
+    graded_by_ai: bool = True
 
 
 class RateRequest(BaseModel):
@@ -45,6 +50,9 @@ class RateRequest(BaseModel):
     rating: int = Field(..., ge=1, le=4)
     user_answer: str | None = Field(default=None, max_length=10000)
     ai_feedback: str | None = Field(default=None, max_length=5000)
+    suggested_rating: int | None = Field(default=None, ge=1, le=4)
+    attempts: int = Field(default=1, ge=1, le=5)
+    hint_used: bool = False
 
     @field_validator("question_id")
     @classmethod
@@ -59,8 +67,10 @@ class RateRequest(BaseModel):
 class RateResponse(BaseModel):
     next_due: str  # ISO datetime
     interval_days: float
-    state: int  # 0=New, 1=Learning, 2=Review, 3=Relearning
+    state: int  # 1=Learning, 2=Review, 3=Relearning
     state_label: str
+    fail_count: int = 0
+    is_leech: bool = False  # failed so often that the question itself needs work
 
 
 # --- LLM Structured Output ---
@@ -69,6 +79,7 @@ class AnswerEvaluation(BaseModel):
     score: ScoreType
     feedback: str
     suggested_rating: int = Field(..., ge=1, le=4)
+    nudge: str | None = None
 
 
 # --- Question Management ---
@@ -94,6 +105,7 @@ class QuestionListItem(BaseModel):
 
 class ReviewLogEntry(BaseModel):
     rating: int
+    suggested_rating: int | None = None
     user_answer: str | None
     ai_feedback: str | None
     reviewed_at: str

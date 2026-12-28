@@ -3,8 +3,8 @@ from pydantic import BaseModel, Field
 
 
 class MasteryDistribution(BaseModel):
-    new: int  # state = 0
-    learning: int  # state = 1
+    new: int  # never reviewed
+    learning: int  # state = 1, reviewed at least once
     review: int  # state = 2 (mastered)
     relearning: int  # state = 3
 
@@ -70,7 +70,7 @@ class AnalyticsResponse(BaseModel):
     summary: AnalyticsSummary
 
 
-# --- Interview Prep Analytics ---
+# --- Category & Coverage Analytics ---
 
 class TopicCoverage(BaseModel):
     category: str

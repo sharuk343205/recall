@@ -13,12 +13,7 @@
       <p class="subtitle">Spaced Repetition Memory</p>
     </div>
 
-    <div id="not-configured" class="section" style="display: none;">
-      <p class="info-text">Configure your API connection to start capturing.</p>
-      <button id="open-settings" class="btn btn-primary">Open Settings</button>
-    </div>
-
-    <div id="configured" class="section" style="display: none;">
+    <div class="section">
       <div class="status-row">
         <span class="status-label">Connection:</span>
         <span id="connection-status" class="status-value">Checking...</span>
@@ -26,7 +21,7 @@
 
       <div class="stats">
         <div class="stat-card">
-          <div class="stat-value" id="captures-today">0</div>
+          <div class="stat-value" id="captures-today">-</div>
           <div class="stat-label">Captures Today</div>
         </div>
         <div class="stat-card">
@@ -48,6 +43,6 @@
     </div>
   </div>
 
-  <script src="popup.js"></script>
+  <script type="module" src="popup.js"></script>
 </body>
 </html>

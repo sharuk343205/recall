@@ -12,6 +12,7 @@ import websockets
 import websockets.exceptions
 
 from config import settings
+from core.auth import WS_PROTOCOL
 from services.voice_service import VoiceSessionManager, UnifiedVoiceSession
 
 logger = logging.getLogger(__name__)
@@ -78,7 +79,8 @@ async def voice_agent_websocket(
         return
 
     # Accept the WebSocket connection
-    await websocket.accept()
+    offered = websocket.headers.get("sec-websocket-protocol", "")
+    await websocket.accept(subprotocol=WS_PROTOCOL if WS_PROTOCOL in offered else None)
 
     # Atomic rate + concurrent limit check
     client_ip = websocket.client.host if websocket.client else "unknown"
@@ -294,8 +296,9 @@ async def _run_voice_session(
                             content = data.get("content", "")
 
                             # Accumulate user transcript for potential capture
+                            # Quiz answers are not something to capture, so they are left out.
                             if role == "user":
-                                if len(session.transcript_buffer) < _TRANSCRIPT_BUFFER_MAX:
+                                if not session.review_awaiting_answer and len(session.transcript_buffer) < _TRANSCRIPT_BUFFER_MAX:
                                     session.transcript_buffer += " " + content
 
                                 # Server-side auto-evaluation during review mode
@@ -447,7 +450,7 @@ async def _run_voice_session(
             except asyncio.CancelledError:
                 pass
 
-    except websockets.exceptions.InvalidStatusCode as e:
+    except websockets.exceptions.InvalidStatus as e:
         logger.error(f"Deepgram auth/connection failed: {e}")
         try:
             await websocket.send_json({
@@ -485,6 +488,11 @@ async def _run_voice_session(
                 await deepgram_ws.close()
             except Exception:
                 pass
+
+        try:
+            await manager.save_leftover(session)
+        except Exception as e:
+            logger.error(f"Could not save the rest of the conversation: {e}")
 
         # Log session for cost tracking
         try:

@@ -4,6 +4,7 @@ Stats service — analytics queries.
 from asyncpg import Pool
 from datetime import datetime, timedelta, timezone
 from core.db_queries import (
+    _REVIEW_STREAK_SQL,
     get_topic_coverage as db_get_topic_coverage,
     get_weak_categories as db_get_weak_categories,
     get_streak_info as db_get_streak_info,
@@ -43,11 +44,11 @@ class StatsService:
                 # Mastery distribution
                 mastery_query = """
                     SELECT 
-                        COALESCE(SUM(CASE WHEN state = 0 THEN 1 ELSE 0 END), 0) as new,
-                        COALESCE(SUM(CASE WHEN state = 1 THEN 1 ELSE 0 END), 0) as learning,
-                        COALESCE(SUM(CASE WHEN state = 2 THEN 1 ELSE 0 END), 0) as review,
-                        COALESCE(SUM(CASE WHEN state = 3 THEN 1 ELSE 0 END), 0) as relearning
-                    FROM questions
+                        COUNT(*) FILTER (WHERE last_review IS NULL) AS new,
+                        COUNT(*) FILTER (WHERE state = 1 AND last_review IS NOT NULL) AS learning,
+                        COUNT(*) FILTER (WHERE state = 2) AS review,
+                        COUNT(*) FILTER (WHERE state = 3) AS relearning
+                    FROM active_questions
                 """
                 mastery_row = await conn.fetchrow(mastery_query)
                 mastery = MasteryDistribution(
@@ -82,23 +83,7 @@ class StatsService:
                 # Review consistency
                 thirty_days_ago = now - timedelta(days=30)
 
-                # Current streak: consecutive days ending today
-                streak_query = """
-                    WITH review_dates AS (
-                        SELECT DISTINCT reviewed_at::date AS d FROM review_logs
-                    ),
-                    streak AS (
-                        SELECT d, d - (ROW_NUMBER() OVER (ORDER BY d DESC))::int AS grp
-                        FROM review_dates
-                        WHERE d <= CURRENT_DATE
-                    )
-                    SELECT COUNT(*) FROM streak
-                    WHERE grp = (
-                        SELECT grp FROM streak WHERE d = CURRENT_DATE
-                        LIMIT 1
-                    )
-                """
-                current_streak = await conn.fetchval(streak_query) or 0
+                current_streak = await conn.fetchval(_REVIEW_STREAK_SQL)
 
                 # Longest streak
                 longest_streak_query = """
@@ -220,7 +205,7 @@ class StatsService:
                         AVG(rl.rating) as avg_rating
                     FROM captures c
                     JOIN extracted_points ep ON c.id = ep.capture_id
-                    JOIN questions q ON ep.id = q.extracted_point_id
+                    JOIN active_questions q ON ep.id = q.extracted_point_id
                     JOIN review_logs rl ON q.id = rl.question_id
                     WHERE rl.reviewed_at >= NOW() - INTERVAL '30 days'
                     GROUP BY c.id, c.raw_text

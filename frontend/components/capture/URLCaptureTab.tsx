@@ -29,7 +29,7 @@ export function URLCaptureTab() {
       setUrl("");
       setWhyItMatters("");
       if (response.status === "complete") {
-        toast({ title: "Article captured!", variant: "success" });
+        toast({ title: "Link captured!", variant: "success" });
       }
     } catch (err) {
       toast({
@@ -50,7 +50,7 @@ export function URLCaptureTab() {
     <form onSubmit={handleSubmit} className="space-y-4">
       <div className="space-y-2">
         <label htmlFor="url-input" className="text-sm font-medium">
-          Article URL
+          Web page, PDF link or YouTube video
         </label>
         <Input
           id="url-input"
@@ -90,7 +90,7 @@ export function URLCaptureTab() {
         ) : (
           <>
             <Globe className="mr-2 h-4 w-4" />
-            Capture from URL
+            Capture link
           </>
         )}
       </Button>

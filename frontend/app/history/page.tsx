@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { Search, FileText, Mic, Link as LinkIcon, SlidersHorizontal, Tag } from "lucide-react";
+import { Search, Tag } from "lucide-react";
+import { sourceConfig, unfinishedLabel } from "@/lib/captureStatus";
 import { listCaptures, getAllTags } from "@/lib/api";
 import type { CaptureListItem, TagItem } from "@/types/api";
 import { CaptureCard } from "@/components/history/CaptureCard";
@@ -11,17 +12,6 @@ import { ErrorState } from "@/components/shared/ErrorState";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/shared/PageHeader";
 
-const PAGE_SIZE = 20;
-
-const sourceFilters = [
-  { key: "all", label: "All", icon: null },
-  { key: "text", label: "Text", icon: FileText },
-  { key: "voice", label: "Voice", icon: Mic },
-  { key: "url", label: "URL", icon: LinkIcon },
-] as const;
-
-type SourceFilter = (typeof sourceFilters)[number]["key"];
-
 export default function HistoryPage() {
   const [captures, setCaptures] = useState<CaptureListItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -29,7 +19,8 @@ export default function HistoryPage() {
   const [error, setError] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
+  const [sourceFilter, setSourceFilter] = useState("all");
+  const [onlyUnfinished, setOnlyUnfinished] = useState(false);
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [allTags, setAllTags] = useState<TagItem[]>([]);
 
@@ -39,7 +30,7 @@ export default function HistoryPage() {
       setLoading(true);
       const [data, tags] = await Promise.all([listCaptures(100, 0), getAllTags()]);
       setCaptures(data);
-      setAllTags(tags);
+      setAllTags(tags.filter((t) => t.count > 0));
       setHasMore(data.length === 100);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load captures");
@@ -50,7 +41,17 @@ export default function HistoryPage() {
 
   useEffect(() => {
     load();
+    setOnlyUnfinished(new URLSearchParams(window.location.search).has("unfinished"));
   }, [load]);
+
+  // Only offer filters for sources that actually occur.
+  const sourceFilters = useMemo(() => {
+    const used = new Set(captures.map((c) => c.source_type));
+    return [
+      { key: "all", label: "All", icon: null },
+      ...Object.entries(sourceConfig).filter(([key]) => used.has(key)).map(([key, value]) => ({ key, ...value })),
+    ];
+  }, [captures]);
 
   const loadMore = async () => {
     setLoadingMore(true);
@@ -67,6 +68,9 @@ export default function HistoryPage() {
 
   const filtered = useMemo(() => {
     let result = captures;
+    if (onlyUnfinished) {
+      result = result.filter((c) => unfinishedLabel[c.status]);
+    }
     if (sourceFilter !== "all") {
       result = result.filter((c) => c.source_type === sourceFilter);
     }
@@ -78,7 +82,7 @@ export default function HistoryPage() {
       result = result.filter((c) => c.raw_text.toLowerCase().includes(q));
     }
     return result;
-  }, [captures, sourceFilter, tagFilter, searchQuery]);
+  }, [captures, onlyUnfinished, sourceFilter, tagFilter, searchQuery]);
 
   if (loading) return <LoadingSpinner message="Loading captures..." />;
   if (error) return <ErrorState message={error} onRetry={load} />;
@@ -100,7 +104,15 @@ export default function HistoryPage() {
           />
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onlyUnfinished && (
+            <button
+              onClick={() => setOnlyUnfinished(false)}
+              className="rounded-full bg-yellow-100 px-3 py-1.5 text-xs font-medium text-yellow-800 dark:bg-yellow-950 dark:text-yellow-300"
+            >
+              Not processed yet ✕
+            </button>
+          )}
           {sourceFilters.map((f) => (
             <button
               key={f.key}
@@ -166,7 +178,7 @@ export default function HistoryPage() {
           {filtered.map((capture) => (
             <CaptureCard key={capture.id} capture={capture} />
           ))}
-          {hasMore && !searchQuery && sourceFilter === "all" && (
+          {hasMore && (
             <div className="flex justify-center pt-4">
               <Button variant="outline" size="sm" onClick={loadMore} disabled={loadingMore}>
                 {loadingMore ? "Loading..." : "Load more"}

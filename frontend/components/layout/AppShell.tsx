@@ -40,7 +40,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <>
       <div className="flex min-h-screen">
         <DesktopSidebar dueCount={dueCount} />
-        <main className="flex-1 pb-20 md:pb-0 md:ml-60">
+        {/* min-w-0: a flex item defaults to min-width:auto, so wide content (stat
+            grids, long headings) refuses to shrink and the whole page scrolls
+            horizontally on phones. */}
+        <main className="flex-1 min-w-0 pb-20 md:pb-0 md:ml-60">
           <div className="mx-auto max-w-4xl px-4 py-6 md:px-6 md:py-8">
             {children}
           </div>

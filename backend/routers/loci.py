@@ -1,6 +1,7 @@
 """Method of Loci endpoints - memory palace walkthroughs."""
 from fastapi import APIRouter, Request, HTTPException, Depends, Query
 import logging
+import uuid
 
 from models.loci_models import (
     LociCreateRequest,
@@ -32,20 +33,9 @@ async def create_loci_session(
 ):
     """Create a new memory palace walkthrough."""
     try:
-        # Check session count limit
-        async with service.db_pool.acquire() as conn:
-            count = await conn.fetchval(
-                "SELECT COUNT(*) FROM loci_sessions"
-            )
-            if count >= 50:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Maximum 50 loci sessions reached. Delete old sessions first."
-                )
-        
         return await service.create(data)
-    except HTTPException:
-        raise
+    except ValueError as e:
+        raise HTTPException(status_code=502, detail=str(e))
     except Exception as e:
         logger.error(f"Failed to create loci session: {e}", exc_info=True)
         raise HTTPException(
@@ -56,25 +46,48 @@ async def create_loci_session(
 
 @router.get("/{session_id}", response_model=LociCreateResponse)
 async def get_loci_session(
-    session_id: str,
+    session_id: uuid.UUID,
     service: LociService = Depends(get_loci_service),
 ):
     """Get a loci session by ID."""
-    session = await service.get(session_id)
+    session = await service.get(str(session_id))
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     return session
 
 
+@router.post("/{session_id}/reviews")
+async def add_loci_to_reviews(
+    session_id: uuid.UUID,
+    service: LociService = Depends(get_loci_service),
+):
+    """Create review questions for a palace that has none yet."""
+    capture_id = await service.add_to_reviews(str(session_id))
+    if not capture_id:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"capture_id": capture_id}
+
+
+@router.delete("/{session_id}")
+async def delete_loci_session(
+    session_id: uuid.UUID,
+    service: LociService = Depends(get_loci_service),
+):
+    """Delete a palace and its review questions."""
+    if not await service.delete(str(session_id)):
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"ok": True}
+
+
 @router.post("/{session_id}/recall", response_model=LociRecallResponse, dependencies=[Depends(rate_limit(30, 3600))])  # 30 per hour
 async def submit_loci_recall(
-    session_id: str,
+    session_id: uuid.UUID,
     data: LociRecallRequest,
     service: LociService = Depends(get_loci_service),
 ):
     """Submit a recall attempt and get evaluation."""
     try:
-        return await service.recall(session_id, data)
+        return await service.recall(str(session_id), data)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:

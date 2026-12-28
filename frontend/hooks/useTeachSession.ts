@@ -1,8 +1,8 @@
 "use client";
 
 import { useState, useCallback } from "react";
-import { startTeachSession, respondToTeach } from "@/lib/api";
-import type { TeachStartResponse, TeachRespondResponse } from "@/types/api";
+import { getTeachSession, startTeachSession, respondToTeach } from "@/lib/api";
+import type { TeachRespondResponse } from "@/types/api";
 
 type TeachPhase = "idle" | "loading" | "teaching" | "feedback" | "complete";
 
@@ -43,10 +43,11 @@ const initialState: TeachState = {
 export function useTeachSession() {
   const [state, setState] = useState<TeachState>(initialState);
 
-  const start = useCallback(async (topic: string) => {
-    setState((s) => ({ ...s, phase: "loading", error: null, topic }));
+  // A new lesson and a resumed one arrive in the same shape.
+  const open = useCallback(async (load: () => ReturnType<typeof startTeachSession>) => {
+    setState((s) => ({ ...s, phase: "loading", error: null }));
     try {
-      const res: TeachStartResponse = await startTeachSession(topic);
+      const res = await load();
       setState({
         phase: "teaching",
         sessionId: res.session_id,
@@ -71,6 +72,9 @@ export function useTeachSession() {
       }));
     }
   }, []);
+
+  const start = useCallback((topic: string) => open(() => startTeachSession(topic)), [open]);
+  const resume = useCallback((sessionId: string) => open(() => getTeachSession(sessionId)), [open]);
 
   const respond = useCallback(async (answer: string) => {
     if (!state.sessionId) return;
@@ -116,5 +120,5 @@ export function useTeachSession() {
     setState(initialState);
   }, []);
 
-  return { ...state, start, respond, continueToNext, reset };
+  return { ...state, start, resume, respond, continueToNext, reset };
 }
