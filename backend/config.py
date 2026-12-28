@@ -2,6 +2,7 @@
 Configuration management using pydantic-settings.
 Loads from environment variables and .env file.
 """
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -73,6 +74,15 @@ class Settings(BaseSettings):
 
     # App
     ENV: str = "development"
+
+    @field_validator("API_KEY")
+    @classmethod
+    def _plain_api_key(cls, v: str) -> str:
+        # The key travels in an HTTP header, where browsers mangle anything else.
+        v = v.strip()
+        if not (v.isascii() and v.isprintable()):
+            raise ValueError("API_KEY may only contain plain letters, digits and symbols")
+        return v
 
     @property
     def allowed_origins(self) -> list[str]:

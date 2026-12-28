@@ -750,3 +750,10 @@ async def test_voice_skip_does_not_rate(app):
     assert await app.one("SELECT source || ':' || user_answer FROM review_logs") == "voice:hot"
     context = await manager.get_user_context()
     assert context["streak_days"] == 1
+
+
+def test_api_key_must_survive_an_http_header():
+    base = {"DATABASE_URL": "postgresql://x", "OPENAI_API_KEY": "x"}
+    assert type(settings)(**base, API_KEY=" a-key/1 ").API_KEY == "a-key/1"
+    with pytest.raises(ValueError):
+        type(settings)(**base, API_KEY="t\u00ebst")

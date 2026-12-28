@@ -16,10 +16,10 @@ export function StatsGrid({ stats }: StatsGridProps) {
         trend={stats.streak_days > 0 ? "Keep it going!" : "Start today"}
       />
       <StatCard
-        value={`${Math.round(stats.retention_rate)}%`}
-        label="Retention Rate"
+        value={stats.retention_rate === null ? "—" : `${Math.round(stats.retention_rate)}%`}
+        label="Remembered"
         icon={TrendingUp}
-        trend={stats.retention_rate >= 80 ? "Great recall" : stats.retention_rate >= 50 ? "Getting better" : "Keep practicing"}
+        trend={stats.retention_rate === null ? "No reviews yet" : stats.retention_rate >= 80 ? "Great recall" : stats.retention_rate >= 50 ? "Getting better" : "Keep practicing"}
       />
       <StatCard
         value={stats.total_captures}

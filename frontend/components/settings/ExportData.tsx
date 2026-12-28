@@ -4,8 +4,7 @@ import { useState } from "react";
 import { Download, FileJson, FileSpreadsheet, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/hooks/use-toast";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+import { apiFetch } from "@/lib/http";
 
 export function ExportData() {
   const [exporting, setExporting] = useState<"json" | "csv" | null>(null);
@@ -13,10 +12,7 @@ export function ExportData() {
   const handleExport = async (format: "json" | "csv") => {
     setExporting(format);
     try {
-      const res = await fetch(`${API_BASE}/api/captures/export/${format}`, {
-        headers: { "Content-Type": "application/json" },
-      });
-      if (!res.ok) throw new Error("Export failed");
+      const res = await apiFetch(`/api/captures/export/${format}`);
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -25,8 +21,8 @@ export function ExportData() {
       a.click();
       URL.revokeObjectURL(url);
       toast({ title: `Exported as ${format.toUpperCase()}`, variant: "success" });
-    } catch {
-      toast({ title: "Export failed", variant: "destructive" });
+    } catch (err) {
+      toast({ title: "Export failed", description: err instanceof Error ? err.message : undefined, variant: "destructive" });
     } finally {
       setExporting(null);
     }
@@ -40,7 +36,7 @@ export function ExportData() {
           Export Data
         </h2>
         <p className="text-sm text-muted-foreground mt-1">
-          Download all your captures, facts, and questions.
+          Download all your captures, facts, questions and reviews.
         </p>
       </div>
       <div className="flex gap-3">

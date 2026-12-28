@@ -2,8 +2,11 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Trash2, FileText, Mic, Link as LinkIcon } from "lucide-react";
-import { getCaptureDetail, deleteCapture } from "@/lib/api";
+import { ArrowLeft, Trash2, Loader2, RotateCcw } from "lucide-react";
+import { getCaptureDetail, deleteCapture, retryCapture, updateCaptureTags, getAllTags } from "@/lib/api";
+import { sourceConfig, unfinishedLabel } from "@/lib/captureStatus";
+import { TagInput } from "@/components/shared/TagInput";
+import { toast } from "@/hooks/use-toast";
 import type { CaptureDetail } from "@/types/api";
 import { formatRelativeDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -18,12 +21,6 @@ interface CaptureDetailViewProps {
   captureId: string;
 }
 
-const sourceConfig: Record<string, { label: string; icon: typeof FileText }> = {
-  text: { label: "Text", icon: FileText },
-  voice: { label: "Voice", icon: Mic },
-  url: { label: "URL", icon: LinkIcon },
-};
-
 export function CaptureDetailView({ captureId }: CaptureDetailViewProps) {
   const router = useRouter();
   const [capture, setCapture] = useState<CaptureDetail | null>(null);
@@ -31,6 +28,8 @@ export function CaptureDetailView({ captureId }: CaptureDetailViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [tagSuggestions, setTagSuggestions] = useState<string[]>([]);
 
   const goBack = useCallback(() => router.push("/history"), [router]);
 
@@ -51,11 +50,37 @@ export function CaptureDetailView({ captureId }: CaptureDetailViewProps) {
     } catch (err) {
       setDeleting(false);
       setShowDeleteConfirm(false);
+      toast({ title: "Couldn't delete", description: err instanceof Error ? err.message : undefined, variant: "destructive" });
+    }
+  };
+
+  const handleRetry = async () => {
+    setRetrying(true);
+    try {
+      const result = await retryCapture(captureId);
+      if (result.message) toast({ title: result.message });
+      setCapture(await getCaptureDetail(captureId));
+    } catch (err) {
+      toast({ title: "Couldn't try again", description: err instanceof Error ? err.message : undefined, variant: "destructive" });
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  const handleTagsChange = async (tags: string[]) => {
+    const previous = capture?.tags ?? [];
+    setCapture((c) => c && { ...c, tags });
+    try {
+      await updateCaptureTags(captureId, tags);
+    } catch (err) {
+      setCapture((c) => c && { ...c, tags: previous });
+      toast({ title: "Tags not saved", description: err instanceof Error ? err.message : undefined, variant: "destructive" });
     }
   };
 
   useEffect(() => {
     load();
+    getAllTags().then((all) => setTagSuggestions(all.map((t) => t.name))).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [captureId]);
 
@@ -139,7 +164,30 @@ export function CaptureDetailView({ captureId }: CaptureDetailViewProps) {
           {source.label}
         </span>
         <span>Captured {formatRelativeDate(capture.created_at)}</span>
+        {capture.source_url && (
+          <a href={capture.source_url} target="_blank" rel="noreferrer" className="truncate text-primary hover:underline">
+            Open source
+          </a>
+        )}
       </div>
+
+      {unfinishedLabel[capture.status] && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-yellow-200 bg-yellow-50/50 p-4 dark:border-yellow-800 dark:bg-yellow-950/20">
+          <div className="text-sm">
+            <p className="font-medium">{unfinishedLabel[capture.status]}</p>
+            <p className="text-muted-foreground">
+              Your text is safe.
+              {capture.next_retry_at ? " ReCall will try again by itself." : " Automatic tries have stopped."}
+            </p>
+          </div>
+          <Button size="sm" onClick={handleRetry} disabled={retrying}>
+            {retrying ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RotateCcw className="mr-2 h-4 w-4" />}
+            Try again now
+          </Button>
+        </div>
+      )}
+
+      <TagInput tags={capture.tags} onChange={handleTagsChange} suggestions={tagSuggestions} placeholder="Add tags..." />
 
       {/* Raw text */}
       <Card>

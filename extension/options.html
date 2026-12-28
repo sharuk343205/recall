@@ -145,26 +145,25 @@
       </div>
 
       <div class="form-group">
-        <label for="auth-token">Authentication Token (Optional)</label>
+        <label for="auth-token">API key (optional)</label>
         <input
           type="password"
           id="auth-token"
-          placeholder="Leave empty if auth is disabled"
+          placeholder="Leave empty if the server has none"
         />
         <p class="help-text">
-          Your ReCall API token. Leave empty if you haven't configured authentication yet.
+          The API_KEY from the backend's .env file. Leave empty if there is none.
         </p>
       </div>
 
       <div class="actions">
-        <button type="submit" class="btn btn-primary">Save Settings</button>
-        <button type="button" id="test-connection" class="btn btn-secondary">Test Connection</button>
+        <button type="submit" class="btn btn-primary">Save and check connection</button>
       </div>
 
       <div id="status"></div>
     </form>
   </div>
 
-  <script src="options.js"></script>
+  <script type="module" src="options.js"></script>
 </body>
 </html>

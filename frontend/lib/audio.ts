@@ -1,4 +1,4 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+import { apiFetch } from "@/lib/http";
 
 /**
  * Fetch TTS audio from the backend and return as a Blob URL.
@@ -14,15 +14,11 @@ export async function fetchTTSAudio(
   try {
     // Truncate to backend's 5000-char limit
     const truncated = text.slice(0, 5000);
-    const res = await fetch(`${API_BASE}/api/voice/tts`, {
+    const res = await apiFetch("/api/voice/tts", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text: truncated }),
       signal: controller.signal,
     });
-    if (!res.ok) {
-      throw new Error(`TTS request failed: ${res.status}`);
-    }
     const blob = await res.blob();
     return URL.createObjectURL(blob);
   } finally {

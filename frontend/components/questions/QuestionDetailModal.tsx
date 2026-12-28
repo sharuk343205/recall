@@ -256,12 +256,12 @@ export function QuestionDetailModal({ questionId, onClose, onUpdated }: Question
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-muted-foreground">Accuracy Rate</span>
-                    <span className="font-medium">{(detail.accuracy_rate * 100).toFixed(0)}%</span>
+                    <span className="font-medium">{Math.round(detail.accuracy_rate)}%</span>
                   </div>
                   <div className="h-2 rounded-full bg-secondary overflow-hidden">
                     <div
                       className="h-full rounded-full bg-primary transition-all"
-                      style={{ width: `${detail.accuracy_rate * 100}%` }}
+                      style={{ width: `${detail.accuracy_rate}%` }}
                     />
                   </div>
                 </div>

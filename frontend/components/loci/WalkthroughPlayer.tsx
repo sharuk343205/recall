@@ -1,10 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Volume2, VolumeX, Loader2, Eye, Sparkles } from "lucide-react";
+import { fetchTTSAudio } from "@/lib/audio";
+import { toast } from "@/hooks/use-toast";
 import type { LociWalkthrough } from "@/types/loci";
 
 type LociLocation = LociWalkthrough["locations"][number];
@@ -83,6 +85,9 @@ export function WalkthroughPlayer({ walkthrough, fullNarration }: WalkthroughPla
   const [currentAudio, setCurrentAudio] = useState<HTMLAudioElement | null>(null);
   const [loading, setLoading] = useState(false);
 
+  // Leaving the page must stop the sound.
+  useEffect(() => () => currentAudio?.pause(), [currentAudio]);
+
   const handlePlayAudio = async () => {
     if (currentAudio) {
       currentAudio.pause();
@@ -93,17 +98,7 @@ export function WalkthroughPlayer({ walkthrough, fullNarration }: WalkthroughPla
 
     setLoading(true);
     try {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-      const response = await fetch(`${apiUrl}/api/voice/tts`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: fullNarration }),
-      });
-
-      if (!response.ok) throw new Error("TTS request failed");
-
-      const blob = await response.blob();
-      const audioUrl = URL.createObjectURL(blob);
+      const audioUrl = await fetchTTSAudio(fullNarration, 120_000);
       const audio = new Audio(audioUrl);
 
       audio.onended = () => {
@@ -122,8 +117,11 @@ export function WalkthroughPlayer({ walkthrough, fullNarration }: WalkthroughPla
       await audio.play();
       setIsPlaying(true);
     } catch (error) {
-      console.error("Audio playback error:", error);
-      alert("Failed to play audio. Please try again.");
+      toast({
+        title: "Couldn't play the walkthrough",
+        description: error instanceof Error ? error.message : undefined,
+        variant: "destructive",
+      });
     } finally {
       setLoading(false);
     }

@@ -23,7 +23,7 @@ export function SourceCard({ source }: SourceCardProps) {
                 [{source.index}]
               </span>
               <Badge variant="secondary" className="text-xs">
-                {source.content_type}
+                {source.content_type === "original text" ? "from your original text" : source.content_type}
               </Badge>
               <span className="text-xs text-muted-foreground">
                 {similarityPct}% match

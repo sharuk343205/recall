@@ -7,6 +7,7 @@ import { Separator } from "@/components/ui/separator";
 import { SkeletonCard } from "@/components/shared/SkeletonCard";
 import { X, Calendar, FileText, Brain } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { getNodeDetail } from "@/lib/api";
 import type { NodeDetailResponse } from "@/types/graph";
 
 interface NodeDetailProps {
@@ -34,11 +35,7 @@ export function NodeDetail({ nodeId, onClose }: NodeDetailProps) {
     const fetchDetail = async () => {
       setLoading(true);
       try {
-        const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-        const response = await fetch(`${apiUrl}/api/graph/node/${nodeId}`);
-        if (!response.ok) throw new Error("Failed to fetch node detail");
-        const data = await response.json();
-        setDetail(data);
+        setDetail(await getNodeDetail(nodeId));
       } catch (error) {
         console.error("Error fetching node detail:", error);
       } finally {
@@ -102,7 +99,7 @@ export function NodeDetail({ nodeId, onClose }: NodeDetailProps) {
                     Review Questions ({detail.questions.length})
                   </p>
                   {detail.questions.slice(0, 3).map((q, i) => {
-                    const stateInfo = FSRS_STATE_LABELS[q.state];
+                    const stateInfo = FSRS_STATE_LABELS[q.state] ?? FSRS_STATE_LABELS[0];
                     return (
                       <div
                         key={i}

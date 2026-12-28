@@ -5,18 +5,28 @@ export interface DashboardStats {
   streak_days: number;
   total_captures: number;
   total_questions: number;
-  retention_rate: number;
+  retention_rate: number | null;
   reviews_today: number;
+  failed_captures: number;
+  open_suggestions: number;
   reflection_completed_today: boolean;
   reflection_streak: number;
-  active_teach_session: string | null;
+  active_teach_session: { session_id: string; topic: string } | null;
 }
+
+export type CaptureStatus =
+  | "complete"
+  | "no_facts"
+  | "extraction_failed"
+  | "questions_failed"
+  | "pending";
 
 export interface CaptureListItem {
   id: string;
   raw_text: string;
   source_type: string;
   facts_count: number;
+  status: CaptureStatus;
   tags: string[];
   created_at: string;
 }
@@ -26,6 +36,9 @@ export interface Fact {
   content: string;
   content_type: string;
   created_at: string;
+  also_seen: number;
+  from_other_capture: boolean;
+  replaced_by: string | null;
 }
 
 export interface Question {
@@ -44,6 +57,9 @@ export interface CaptureDetail {
   raw_text: string;
   source_type: string;
   why_it_matters?: string;
+  source_url: string | null;
+  status: CaptureStatus;
+  next_retry_at: string | null;
   tags: string[];
   created_at: string;
   facts: Fact[];
@@ -67,6 +83,9 @@ export interface CaptureResponse {
   capture_id: string;
   facts_count: number;
   questions_count: number;
+  duplicates_count: number;
+  replaced_count: number;
+  conflicts_count: number;
   status: "complete" | "no_facts" | "extraction_failed" | "questions_failed";
   processing_time_ms: number;
   message?: string;
@@ -78,6 +97,7 @@ export interface ReviewQuestion {
   question_type: string;
   mnemonic_hint?: string;
   technique_used?: string;
+  category?: string | null;
 }
 
 export interface DueQuestionsResponse {
@@ -88,6 +108,8 @@ export interface DueQuestionsResponse {
 export interface EvaluateRequest {
   question_id: string;
   user_answer: string;
+  attempt?: number;
+  hint_used?: boolean;
 }
 
 export interface EvaluateResponse {
@@ -95,6 +117,8 @@ export interface EvaluateResponse {
   score: "correct" | "partial" | "wrong";
   feedback: string;
   suggested_rating: number;
+  nudge: string | null; // a clue for a second try; only after a first miss
+  graded_by_ai: boolean;
 }
 
 export interface RateRequest {
@@ -102,6 +126,9 @@ export interface RateRequest {
   rating: number;
   user_answer?: string;
   ai_feedback?: string;
+  suggested_rating?: number;
+  attempts?: number;
+  hint_used?: boolean;
 }
 
 export interface RateResponse {
@@ -213,6 +240,7 @@ export interface ReflectionListItem {
 export interface URLCaptureRequest {
   url: string;
   why_it_matters?: string;
+  tags?: string[];
 }
 
 // Question Bank
@@ -244,6 +272,7 @@ export interface QuestionDetail extends QuestionListItem {
 
 export interface ReviewLogEntry {
   rating: number;
+  suggested_rating: number | null;
   user_answer?: string;
   ai_feedback?: string;
   reviewed_at: string;
@@ -346,4 +375,66 @@ export interface GymExerciseStat {
 export interface GymStatsResponse {
   total_sessions: number;
   exercises: GymExerciseStat[];
+}
+
+// Learning settings and quality checks
+export interface LearningSettings {
+  desired_retention: number;
+  personalised: boolean;
+  tuned_at: string | null;
+  tuned_on_reviews: number | null;
+  reviews: number;
+  reviews_needed: number;
+}
+
+export interface GradingAgreement {
+  answers: number;
+  answers_needed: number;
+  exact_match: number | null;
+  pass_fail_match: number | null;
+  too_strict: number;
+  too_generous: number;
+  kappa: number | null;
+  disagreements: {
+    id: string;
+    question_text: string;
+    answer_text: string;
+    user_answer: string | null;
+    suggested_rating: number;
+    rating: number;
+  }[];
+}
+
+export interface AiUsage {
+  days: number;
+  by_purpose: {
+    purpose: string;
+    model: string;
+    calls: number;
+    failures: number;
+    input_tokens: number;
+    output_tokens: number;
+    avg_ms: number | null;
+  }[];
+}
+
+// Memory upkeep
+export interface MemorySuggestion {
+  id: string;
+  kind: "duplicate" | "conflict";
+  reason: string;
+  keep_id: string;
+  keep_content: string;
+  keep_created_at: string;
+  other_id: string;
+  other_content: string;
+  other_created_at: string;
+}
+
+export interface RetiredFact {
+  id: string;
+  content: string;
+  superseded_at: string;
+  superseded_reason: string | null;
+  replaced_by: string | null;
 }

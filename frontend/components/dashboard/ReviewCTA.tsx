@@ -36,11 +36,16 @@ export function ReviewCTA({ stats }: ReviewCTAProps) {
         <div className="text-3xl font-bold text-primary">{stats.due_today}</div>
       </div>
       <Button asChild className="w-full" size="lg">
-        <Link href="/review">
+        <Link href="/review?daily=1">
           <Play className="mr-2 h-4 w-4" />
-          Start Review Session
+          Start today&apos;s 5 minutes
         </Link>
       </Button>
+      {stats.due_today > 10 && (
+        <Link href="/review" className="block text-center text-xs text-muted-foreground hover:text-foreground hover:underline">
+          Or review a longer batch
+        </Link>
+      )}
     </div>
   );
 }

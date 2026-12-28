@@ -1,4 +1,4 @@
-import { type RefObject } from "react";
+import { useState, type RefObject } from "react";
 import Link from "next/link";
 import { PartyPopper } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -6,6 +6,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { formatDuration } from "@/lib/utils";
 
 interface SessionSummaryProps {
+  daily?: boolean;
   stats: {
     total: number;
     answered: number;
@@ -22,8 +23,9 @@ const ratingLabels = [
   { key: 4, label: "Easy", color: "bg-rating-easy" },
 ] as const;
 
-export function SessionSummary({ stats, headingRef }: SessionSummaryProps) {
-  const duration = Date.now() - stats.startTime;
+export function SessionSummary({ daily, stats, headingRef }: SessionSummaryProps) {
+  // Fixed when the session ends, in seconds.
+  const [duration] = useState(() => (Date.now() - stats.startTime) / 1000);
   const accuracy =
     stats.answered > 0
       ? Math.round(((stats.ratings[3] + stats.ratings[4]) / stats.answered) * 100)
@@ -33,13 +35,15 @@ export function SessionSummary({ stats, headingRef }: SessionSummaryProps) {
   return (
     <div className="flex flex-col items-center gap-6 py-8 animate-crossfade-in">
       <PartyPopper className="h-12 w-12 text-primary" />
-      <h2 ref={headingRef} tabIndex={-1} className="text-3xl font-bold outline-none">Session Complete!</h2>
+      <h2 ref={headingRef} tabIndex={-1} className="text-3xl font-bold outline-none">
+        {daily ? "Done for today!" : "Session complete!"}
+      </h2>
 
       <Card className="w-full max-w-md">
         <CardContent className="pt-6 space-y-4">
           <div className="text-center space-y-1">
             <p className="text-lg font-semibold">
-              {stats.answered} questions reviewed
+              {stats.answered} {stats.answered === 1 ? "question" : "questions"} reviewed
             </p>
             <p className="text-sm text-muted-foreground">
               in {formatDuration(duration)}
@@ -66,6 +70,11 @@ export function SessionSummary({ stats, headingRef }: SessionSummaryProps) {
           <p className="text-center text-sm text-muted-foreground">
             Accuracy: {accuracy}% (Good + Easy)
           </p>
+          {stats.answered < stats.total && (
+            <p className="text-center text-xs text-muted-foreground">
+              {stats.total - stats.answered} skipped or left. They stay due.
+            </p>
+          )}
         </CardContent>
       </Card>
 

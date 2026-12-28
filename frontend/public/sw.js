@@ -70,19 +70,18 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
-  const urlToOpen = event.notification.data?.url || '/';
+  // Window URLs are absolute; the notification carries a path.
+  const target = new URL(event.notification.data?.url || '/', self.location.origin).href;
 
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      // Check if there's already a window open
-      for (const client of clientList) {
-        if (client.url === urlToOpen && 'focus' in client) {
-          return client.focus();
-        }
+      // Reuse an open ReCall window if there is one
+      const client = clientList[0];
+      if (client && 'navigate' in client) {
+        return client.focus().then((c) => c.navigate(target));
       }
-      // Otherwise open a new window
       if (clients.openWindow) {
-        return clients.openWindow(urlToOpen);
+        return clients.openWindow(target);
       }
     })
   );

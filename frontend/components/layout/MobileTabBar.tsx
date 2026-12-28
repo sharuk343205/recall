@@ -25,6 +25,7 @@ export function MobileTabBar({ dueCount }: MobileTabBarProps) {
     { href: "/graph", label: "Knowledge Graph" },
     { href: "/analytics", label: "Analytics" },
     { href: "/search", label: "Search" },
+    { href: "/memory", label: "Tidy up" },
     { href: "/settings", label: "Settings" },
   ];
 

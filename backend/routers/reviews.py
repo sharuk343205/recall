@@ -35,7 +35,7 @@ async def get_due_questions(
 @router.get("/daily", response_model=DueResponse)
 async def get_daily_session(
     request: Request,
-    limit: int = Query(default=DAILY_CARDS, ge=3, le=30),
+    limit: int = Query(default=DAILY_CARDS, ge=1, le=30),
 ):
     """A five-minute session: what is closest to being forgotten, with topics mixed."""
     service = ReviewService(

@@ -16,11 +16,19 @@ Both servers must already be running:
 # backend
 cd ../backend && .venv/bin/uvicorn main:app --host 127.0.0.1 --port 8001
 
-# frontend — note the port: next.config.js CSP whitelists :8001
+# frontend
 cd ../frontend && NEXT_PUBLIC_API_URL=http://localhost:8001 npm run dev
 ```
 
-`psql` must reach `recall_mvp` on localhost without a password prompt.
+`psql` must reach the database on localhost without a password prompt.
+
+**Use a copy of your database.** The suite creates and deletes data, and by default it
+uses `recall_mvp`. Run the backend against a copy and pass the same name to the suite:
+
+```bash
+createdb recall_e2e && pg_dump recall_mvp | psql -q recall_e2e
+PGDATABASE=recall_e2e npx playwright test
+```
 
 ## Running
 

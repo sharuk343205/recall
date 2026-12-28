@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { GraduationCap, Loader2, RotateCcw, CheckCircle2, XCircle, AlertCircle, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,6 +13,12 @@ import { RecallCheck } from "./RecallCheck";
 export function TeachSession() {
   const session = useTeachSession();
   const [topic, setTopic] = useState("");
+
+  const { resume } = session;
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("session");
+    if (id) resume(id);
+  }, [resume]);
 
   const handleStart = (e: React.FormEvent) => {
     e.preventDefault();

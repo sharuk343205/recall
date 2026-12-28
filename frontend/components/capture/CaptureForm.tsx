@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { Brain, Loader2, Type, Globe } from "lucide-react";
+import { Brain, Loader2, Type, Globe, FileUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
@@ -11,10 +11,19 @@ import type { CaptureResponse } from "@/types/api";
 import { CaptureResult } from "./CaptureResult";
 import { VoiceCaptureButton } from "./VoiceCaptureButton";
 import { URLCaptureTab } from "./URLCaptureTab";
+import { FileCaptureTab } from "./FileCaptureTab";
 import { TagInput } from "@/components/shared/TagInput";
 import { getAllTags } from "@/lib/api";
 
-type CaptureMode = "text" | "url";
+type CaptureMode = "text" | "url" | "file";
+
+const MAX_CHARS = 200_000;
+
+const modes = [
+  { key: "text", label: "Text", icon: Type },
+  { key: "url", label: "Link", icon: Globe },
+  { key: "file", label: "File", icon: FileUp },
+] as const;
 
 export function CaptureForm() {
   const [mode, setMode] = useState<CaptureMode>("text");
@@ -30,21 +39,22 @@ export function CaptureForm() {
     getAllTags().then((all) => setTagSuggestions(all.map((t) => t.name))).catch(() => {});
   }, []);
 
+  // Never cut text silently: say it is too long instead.
+  const tooLong = rawText.length > MAX_CHARS;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rawText.trim() || submitting) return;
+    if (!rawText.trim() || tooLong || submitting) return;
 
     setSubmitting(true);
     try {
       const response = await createCapture({
-        raw_text: rawText.slice(0, 50_000),
+        raw_text: rawText,
         source_type: sourceType,
         why_it_matters: whyItMatters || undefined,
         tags: tags.length > 0 ? tags : undefined,
       });
       setResult(response);
-      // Nothing was stored, so keep the text in the form for another try.
-      if (response.status === "extraction_failed") return;
       setRawText("");
       setWhyItMatters("");
       setSourceType("text");
@@ -82,28 +92,25 @@ export function CaptureForm() {
     <div className="space-y-4">
       {/* Mode tabs */}
       <div className="flex gap-2">
-        <Button
-          type="button"
-          variant={mode === "text" ? "default" : "outline"}
-          size="sm"
-          onClick={() => setMode("text")}
-        >
-          <Type className="mr-1.5 h-3.5 w-3.5" />
-          Text
-        </Button>
-        <Button
-          type="button"
-          variant={mode === "url" ? "default" : "outline"}
-          size="sm"
-          onClick={() => setMode("url")}
-        >
-          <Globe className="mr-1.5 h-3.5 w-3.5" />
-          URL
-        </Button>
+        {modes.map(({ key, label, icon: Icon }) => (
+          <Button
+            key={key}
+            type="button"
+            variant={mode === key ? "default" : "outline"}
+            size="sm"
+            aria-pressed={mode === key}
+            onClick={() => setMode(key)}
+          >
+            <Icon className="mr-1.5 h-3.5 w-3.5" />
+            {label}
+          </Button>
+        ))}
       </div>
 
       {mode === "url" ? (
         <URLCaptureTab />
+      ) : mode === "file" ? (
+        <FileCaptureTab />
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-2">
@@ -129,8 +136,8 @@ export function CaptureForm() {
                 }}
                 disabled={submitting}
               />
-              <p className="text-xs text-muted-foreground">
-                {rawText.length.toLocaleString()} / 50,000
+              <p className={`text-xs ${tooLong ? "text-destructive" : "text-muted-foreground"}`}>
+                {rawText.length.toLocaleString()} / {MAX_CHARS.toLocaleString()}
               </p>
             </div>
             {rawText.length > 0 && rawText.length < 50 && (
@@ -173,7 +180,7 @@ export function CaptureForm() {
             type="submit"
             className="w-full"
             size="lg"
-            disabled={!rawText.trim() || submitting}
+            disabled={!rawText.trim() || tooLong || submitting}
             aria-busy={submitting}
           >
             {submitting ? (

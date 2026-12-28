@@ -29,7 +29,7 @@ export function VoiceProgress({
     const r = lastFunctionResult.result;
     const fn = lastFunctionResult.name;
 
-    if (fn === "start_review_session") {
+    if (fn === "start_review_session" || fn === "start_focus_review") {
       const due = (r.due_count as number) || 0;
       if (due > 0) {
         progressText = `${due} questions to review`;
@@ -38,7 +38,7 @@ export function VoiceProgress({
       } else {
         progressText = r.message as string || "No reviews due";
       }
-    } else if (fn === "get_next_question") {
+    } else if (fn === "get_next_question" || fn === "next_question") {
       const qNum = (r.question_number as number) || 0;
       const total = (r.total_questions as number) || 0;
       if (total > 0) {

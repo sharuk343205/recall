@@ -8,6 +8,7 @@ import { RecentCaptures } from "@/components/dashboard/RecentCaptures";
 import { SkeletonCard } from "@/components/shared/SkeletonCard";
 import { ErrorState } from "@/components/shared/ErrorState";
 import { EmptyState } from "@/components/shared/EmptyState";
+import { AttentionCard } from "@/components/dashboard/AttentionCard";
 import { Sunset, GraduationCap, Flame, Plus, Brain } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -90,6 +91,8 @@ export default function DashboardPage() {
       {/* Review CTA */}
       <ReviewCTA stats={stats} />
 
+      <AttentionCard stats={stats} />
+
       {/* Quick Actions */}
       <div className="grid grid-cols-2 gap-3">
         {/* Reflection CTA */}
@@ -122,7 +125,10 @@ export default function DashboardPage() {
         )}
 
         {/* Teach session */}
-        <Link href="/teach" className="block">
+        <Link
+          href={stats.active_teach_session ? `/teach?session=${stats.active_teach_session.session_id}` : "/teach"}
+          className="block"
+        >
           <Card className="h-full hover:shadow-md transition-shadow cursor-pointer border-dashed">
             <CardContent className="pt-5 pb-4 flex flex-col items-center gap-2 text-center">
               <div className="rounded-lg bg-purple-50 dark:bg-purple-950/30 p-2">
@@ -131,8 +137,8 @@ export default function DashboardPage() {
               <p className="text-xs font-medium">
                 {stats.active_teach_session ? "Resume Lesson" : "Learn a Topic"}
               </p>
-              <p className="text-[10px] text-muted-foreground">
-                {stats.active_teach_session ? "In progress" : "AI teaches you"}
+              <p className="line-clamp-1 text-[10px] text-muted-foreground">
+                {stats.active_teach_session?.topic ?? "AI teaches you"}
               </p>
             </CardContent>
           </Card>

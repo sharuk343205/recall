@@ -1,75 +1,26 @@
-// Popup script for ReCall extension
+import { callApi, getSettings } from './api.js';
 
-document.addEventListener('DOMContentLoaded', async () => {
-  const settings = await chrome.storage.sync.get(['apiUrl', 'authToken']);
-  const apiUrl = settings.apiUrl || 'http://localhost:8000';
-  const authToken = settings.authToken || '';
+const status = document.getElementById('connection-status');
 
-  const notConfiguredDiv = document.getElementById('not-configured');
-  const configuredDiv = document.getElementById('configured');
-  const connectionStatus = document.getElementById('connection-status');
-
-  if (!authToken) {
-    notConfiguredDiv.style.display = 'block';
-    configuredDiv.style.display = 'none';
-    
-    document.getElementById('open-settings').addEventListener('click', () => {
-      chrome.runtime.openOptionsPage();
-    });
-    return;
-  }
-
-  notConfiguredDiv.style.display = 'none';
-  configuredDiv.style.display = 'block';
-
-  // Test connection and fetch stats
-  try {
-    const response = await fetch(`${apiUrl}/api/stats/dashboard`, {
-      headers: {
-        'Authorization': `Bearer ${authToken}`,
-      },
-    });
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-
-    const stats = await response.json();
-    connectionStatus.textContent = 'Connected ✓';
-    connectionStatus.className = 'status-value success';
-
-    // Update stats
-    document.getElementById('items-due').textContent = stats.due_count || 0;
-    
-    // Get today's captures count
-    const capturesResponse = await fetch(`${apiUrl}/api/captures/?limit=100`, {
-      headers: {
-        'Authorization': `Bearer ${authToken}`,
-      },
-    });
-    
-    if (capturesResponse.ok) {
-      const captures = await capturesResponse.json();
-      const today = new Date().toDateString();
-      const todayCaptures = captures.filter(c => 
-        new Date(c.created_at).toDateString() === today
-      ).length;
-      document.getElementById('captures-today').textContent = todayCaptures;
-    }
-
-  } catch (error) {
-    connectionStatus.textContent = 'Connection Failed ✗';
-    connectionStatus.className = 'status-value error';
-  }
-
-  // Open dashboard button
-  document.getElementById('open-dashboard').addEventListener('click', () => {
-    const dashboardUrl = apiUrl.replace(':8000', ':3000').replace(':8000', ':3000');
-    chrome.tabs.create({ url: dashboardUrl });
-  });
-
-  // Settings button
-  document.getElementById('settings-btn').addEventListener('click', () => {
-    chrome.runtime.openOptionsPage();
-  });
+document.getElementById('open-dashboard').addEventListener('click', async () => {
+  // The web app runs next to the API, on port 3000 unless it is served elsewhere.
+  const { apiUrl } = await getSettings();
+  chrome.tabs.create({ url: apiUrl.replace(/:800\d$/, ':3000') });
 });
+document.getElementById('settings-btn').addEventListener('click', () => chrome.runtime.openOptionsPage());
+
+try {
+  const [stats, captures] = await Promise.all([
+    callApi('/api/stats/dashboard'),
+    callApi('/api/captures/?limit=100'),
+  ]);
+  const today = new Date().toDateString();
+  document.getElementById('items-due').textContent = stats.due_today;
+  document.getElementById('captures-today').textContent =
+    captures.filter((c) => new Date(c.created_at).toDateString() === today).length;
+  status.textContent = 'Connected';
+  status.className = 'status-value success';
+} catch (error) {
+  status.textContent = error.message;
+  status.className = 'status-value error';
+}
