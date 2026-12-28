@@ -67,7 +67,7 @@ export interface CaptureResponse {
   capture_id: string;
   facts_count: number;
   questions_count: number;
-  status: "complete" | "no_facts" | "extraction_failed";
+  status: "complete" | "no_facts" | "extraction_failed" | "questions_failed";
   processing_time_ms: number;
   message?: string;
 }

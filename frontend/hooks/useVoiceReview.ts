@@ -39,7 +39,7 @@ export function useVoiceReview() {
       setIsSpeaking(true);
 
       try {
-        const { promise, stop } = await speakText(text, "nova", controller.signal);
+        const { promise, stop } = await speakText(text, controller.signal);
         if (controller.signal.aborted) return;
         stopFnRef.current = stop;
         await promise;

@@ -26,6 +26,8 @@ export function URLCaptureTab() {
         why_it_matters: whyItMatters || undefined,
       });
       setResult(response);
+      // Nothing was stored, so keep the URL in the form for another try.
+      if (response.status === "extraction_failed") return;
       setUrl("");
       setWhyItMatters("");
       if (response.status === "complete") {

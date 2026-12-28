@@ -40,7 +40,7 @@ class CaptureResponse(BaseModel):
     capture_id: str
     facts_count: int
     questions_count: int
-    status: str  # "complete" | "no_facts" | "extraction_failed"
+    status: str  # "complete" | "no_facts" | "extraction_failed" | "questions_failed"
     processing_time_ms: int
     message: str | None = None
 

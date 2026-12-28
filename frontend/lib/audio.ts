@@ -2,12 +2,11 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 /**
  * Fetch TTS audio from the backend and return as a Blob URL.
- * Includes a timeout via AbortController (default 15s).
+ * Includes a timeout via AbortController (default 30s).
  */
 export async function fetchTTSAudio(
   text: string,
-  voice = "nova",
-  timeoutMs = 15000
+  timeoutMs = 30000
 ): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -18,7 +17,7 @@ export async function fetchTTSAudio(
     const res = await fetch(`${API_BASE}/api/voice/tts`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: truncated, voice }),
+      body: JSON.stringify({ text: truncated }),
       signal: controller.signal,
     });
     if (!res.ok) {
@@ -72,14 +71,13 @@ export function playAudio(blobUrl: string): { promise: Promise<void>; stop: () =
  */
 export async function speakText(
   text: string,
-  voice = "nova",
   signal?: AbortSignal
 ): Promise<{ promise: Promise<void>; stop: () => void }> {
   if (signal?.aborted) {
     return { promise: Promise.resolve(), stop: () => {} };
   }
 
-  const blobUrl = await fetchTTSAudio(text, voice);
+  const blobUrl = await fetchTTSAudio(text);
 
   if (signal?.aborted) {
     URL.revokeObjectURL(blobUrl);

@@ -43,6 +43,8 @@ export function CaptureForm() {
         tags: tags.length > 0 ? tags : undefined,
       });
       setResult(response);
+      // Nothing was stored, so keep the text in the form for another try.
+      if (response.status === "extraction_failed") return;
       setRawText("");
       setWhyItMatters("");
       setSourceType("text");

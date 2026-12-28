@@ -39,7 +39,9 @@ export function CaptureResult({ result, onCaptureAnother }: CaptureResultProps) 
               ? "Captured successfully!"
               : isNoFacts
               ? "No reviewable facts found"
-              : "Saved but extraction failed"}
+              : result.status === "questions_failed"
+              ? "Saved, but no questions were created"
+              : "Capture failed"}
           </p>
         </div>
 
@@ -61,7 +63,7 @@ export function CaptureResult({ result, onCaptureAnother }: CaptureResultProps) 
 
         {result.status === "extraction_failed" && (
           <p className="text-sm text-muted-foreground">
-            Your text was saved. Extraction will be retried.
+            Nothing was saved. Go back to try again.
           </p>
         )}
 
@@ -71,7 +73,7 @@ export function CaptureResult({ result, onCaptureAnother }: CaptureResultProps) 
 
         <div className="flex flex-col sm:flex-row gap-3 pt-2">
           <Button variant="outline" onClick={onCaptureAnother} className="flex-1">
-            Capture Another
+            {result.status === "extraction_failed" ? "Try Again" : "Capture Another"}
           </Button>
           <Button asChild className="flex-1">
             <Link href="/review">Start Review</Link>

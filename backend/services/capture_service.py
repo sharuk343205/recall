@@ -144,9 +144,9 @@ class CaptureService:
                         capture_id=capture_id,
                         facts_count=len(extracted.facts),
                         questions_count=0,
-                        status="complete",
+                        status="questions_failed",
                         processing_time_ms=elapsed_ms,
-                        message="Facts extracted but no questions generated.",
+                        message="Your facts were saved, but no review questions could be created.",
                     )
 
                 technique_name = technique_result.technique if technique_result else None
@@ -192,6 +192,7 @@ class CaptureService:
             capture_id=capture_id,
             facts_count=len(extracted.facts),
             questions_count=questions_stored,
-            status="complete",
+            status="complete" if questions_stored else "questions_failed",
             processing_time_ms=elapsed_ms,
+            message=None if questions_stored else "Your facts were saved, but no review questions could be created.",
         )

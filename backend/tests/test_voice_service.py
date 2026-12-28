@@ -89,7 +89,10 @@ class TestBuildSettingsConfig:
         think = config["agent"]["think"]
         assert think["provider"]["type"] == "open_ai"
         assert "model" in think["provider"]
-        assert "temperature" in think["provider"]
+        # Current OpenAI models reject a custom temperature here, which kills the session
+        assert "temperature" not in think["provider"]
+        # ...and reject function tools unless reasoning is off
+        assert think["provider"]["reasoning_mode"] == "none"
         # Should use "prompt" not "instructions"
         assert "prompt" in think
         assert "instructions" not in think

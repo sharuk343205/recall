@@ -14,6 +14,13 @@ class Settings(BaseSettings):
     # OpenAI
     OPENAI_API_KEY: str
     
+    # LLM models. Vendors retire models, so these live in config, not in code.
+    # FAST: question generation and technique selection. MAIN: everything else.
+    LLM_MODEL_MAIN: str = "gpt-6-luna"
+    LLM_MODEL_FAST: str = "gpt-6-luna"
+    # The API accepts `temperature` only when effort is "none" (see core/llm.py).
+    LLM_REASONING_EFFORT: str = "none"
+
     # Embedding
     EMBEDDING_MODEL: str = "text-embedding-3-small"
     EMBEDDING_DIMENSIONS: int = 1536
@@ -38,7 +45,11 @@ class Settings(BaseSettings):
     MAX_VOICE_MINUTES_PER_DAY: int = 60
     DEEPGRAM_VOICE_MODEL: str = "aura-2-andromeda-en"
     DEEPGRAM_STT_MODEL: str = "nova-3"
-    DEEPGRAM_LLM_MODEL: str = "gpt-4.1-nano"
+    DEEPGRAM_LLM_MODEL: str = "gpt-6-luna"
+
+    # Read-aloud (Deepgram text-to-speech). Needs DEEPGRAM_API_KEY only;
+    # it works even when the voice agent (DEEPGRAM_ENABLED) is off.
+    TTS_MODEL: str = "aura-2-andromeda-en"
 
     # Push Notifications (VAPID)
     VAPID_PRIVATE_KEY: str = ""

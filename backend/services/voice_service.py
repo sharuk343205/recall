@@ -480,8 +480,13 @@ class VoiceSessionManager:
                 "think": {
                     "provider": {
                         "type": "open_ai",
+                        # No "temperature": current OpenAI models reject it here,
+                        # and the agent then fails on its first reply.
                         "model": settings.DEEPGRAM_LLM_MODEL,
-                        "temperature": 0.4,
+                        # Required with function calling: OpenAI rejects tools while
+                        # reasoning is on. Deepgram's docs list only low/medium/high,
+                        # but "none" is accepted (checked live 2026-12-29).
+                        "reasoning_mode": "none",
                     },
                     "prompt": instructions,
                     "functions": UNIFIED_FUNCTIONS,

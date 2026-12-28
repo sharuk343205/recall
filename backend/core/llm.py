@@ -1,13 +1,14 @@
 """
 OpenAI LLM client wrapper.
 Handles all LLM calls with structured outputs using Pydantic models.
-Model tiering: GPT-4.1-nano for extraction/questions/technique, GPT-4.1-mini for evaluation/synthesis.
+Models come from config: LLM_MODEL_FAST for questions/technique, LLM_MODEL_MAIN for everything else.
 """
 import json
 import logging
 from pathlib import Path
 from openai import AsyncOpenAI
 
+from config import settings
 from models.capture_models import ExtractedFacts, GeneratedQuestions, TechniqueSelection
 from models.review_models import AnswerEvaluation
 from models.loci_models import LociWalkthrough
@@ -17,14 +18,23 @@ logger = logging.getLogger(__name__)
 
 PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 
-MODEL_NANO = "gpt-4.1-nano"
-MODEL_MINI = "gpt-4.1-mini"
 
 # The extraction prompt asks for at most this many facts, but a prompt is a request,
 # not a guarantee — a prompt-injected input can push the model far past it (observed:
 # 42 facts from one capture). Enforce it in code so a single capture can never
 # amplify into unbounded rows, embeddings and question-generation cost.
 MAX_FACTS_PER_CAPTURE = 7
+
+
+def _sampling(temperature: float) -> dict:
+    """
+    Request options for reasoning effort and temperature.
+    Current OpenAI models reject `temperature` with a 400 unless effort is "none".
+    """
+    options: dict = {"reasoning": {"effort": settings.LLM_REASONING_EFFORT}}
+    if settings.LLM_REASONING_EFFORT == "none":
+        options["temperature"] = temperature
+    return options
 
 
 def _load_prompt(filename: str) -> str:
@@ -37,13 +47,10 @@ async def extract_facts(client: AsyncOpenAI, raw_text: str, why_it_matters: str 
     Extract structured facts from raw text using LLM.
     Returns ExtractedFacts with topic and list of Fact objects.
 
-    Uses MINI rather than NANO deliberately. Extraction is the one call that reads
-    raw untrusted user text, so it is the app's prompt-injection boundary. Measured
-    over 12 trials on a known injection payload, nano obeyed the injected instruction
-    3 times (25%) while mini resisted every time. The cost delta is one call per
-    capture; the failure mode is fabricated "knowledge" written into the user's
-    permanent review queue. Downstream calls (questions, technique) still use NANO
-    because by then they only see facts that already passed this boundary.
+    Uses the MAIN model deliberately. Extraction is the one call that reads raw
+    untrusted user text, so it is the app's prompt-injection boundary: a weak model
+    here writes fabricated "knowledge" into the permanent review queue. Re-check
+    injection resistance (tests/live_model_check.py) whenever this model changes.
     """
     system_prompt = _load_prompt("extraction.txt")
     user_message = f"<user_input>\n{raw_text}\n</user_input>"
@@ -51,11 +58,11 @@ async def extract_facts(client: AsyncOpenAI, raw_text: str, why_it_matters: str 
         user_message += f"\n\nContext (why this matters to me): <user_input>{why_it_matters}</user_input>"
 
     response = await client.responses.parse(
-        model=MODEL_MINI,
+        model=settings.LLM_MODEL_MAIN,
         instructions=system_prompt,
         input=user_message,
         text_format=ExtractedFacts,
-        temperature=0.3,
+        **_sampling(0.3),
         max_output_tokens=2000,
     )
     parsed = response.output_parsed
@@ -77,11 +84,11 @@ async def generate_questions(client: AsyncOpenAI, facts: list[dict]) -> Generate
     user_message = json.dumps(facts, indent=2)
 
     response = await client.responses.parse(
-        model=MODEL_NANO,
+        model=settings.LLM_MODEL_FAST,
         instructions=system_prompt,
         input=user_message,
         text_format=GeneratedQuestions,
-        temperature=0.5,
+        **_sampling(0.5),
         max_output_tokens=2000,
     )
     return response.output_parsed
@@ -96,11 +103,11 @@ async def select_technique(client: AsyncOpenAI, facts: list[dict]) -> TechniqueS
     user_message = json.dumps(facts, indent=2)
 
     response = await client.responses.parse(
-        model=MODEL_NANO,
+        model=settings.LLM_MODEL_FAST,
         instructions=system_prompt,
         input=user_message,
         text_format=TechniqueSelection,
-        temperature=0.2,
+        **_sampling(0.2),
         max_output_tokens=500,
     )
     return response.output_parsed
@@ -124,11 +131,11 @@ async def evaluate_answer(
     )
 
     response = await client.responses.parse(
-        model=MODEL_MINI,
+        model=settings.LLM_MODEL_MAIN,
         instructions=system_prompt,
         input=user_message,
         text_format=AnswerEvaluation,
-        temperature=0.2,
+        **_sampling(0.2),
         max_output_tokens=500,
     )
     return response.output_parsed
@@ -153,11 +160,11 @@ async def generate_loci_walkthrough(
     )
 
     response = await client.responses.parse(
-        model=MODEL_MINI,
+        model=settings.LLM_MODEL_MAIN,
         instructions=system_prompt,
         input=user_message,
         text_format=LociWalkthrough,
-        temperature=0.8,
+        **_sampling(0.8),
         max_output_tokens=4000,
     )
     return response.output_parsed
@@ -185,10 +192,10 @@ async def evaluate_loci_recall(
     )
 
     response = await client.responses.create(
-        model=MODEL_MINI,
+        model=settings.LLM_MODEL_MAIN,
         instructions=system_prompt,
         input=user_message,
-        temperature=0.6,
+        **_sampling(0.6),
         max_output_tokens=400,
     )
     return response.output_text.strip()
@@ -203,11 +210,11 @@ async def generate_teach_plan(client: AsyncOpenAI, topic: str) -> TeachPlan:
     user_message = f"Topic to teach: <user_input>{topic}</user_input>"
 
     response = await client.responses.parse(
-        model=MODEL_MINI,
+        model=settings.LLM_MODEL_MAIN,
         instructions=system_prompt,
         input=user_message,
         text_format=TeachPlan,
-        temperature=0.5,
+        **_sampling(0.5),
         max_output_tokens=4000,
     )
     plan = response.output_parsed
@@ -237,11 +244,11 @@ async def evaluate_teach_answer(
     )
 
     response = await client.responses.parse(
-        model=MODEL_MINI,
+        model=settings.LLM_MODEL_MAIN,
         instructions=system_prompt,
         input=user_message,
         text_format=TeachAnswerEvaluation,
-        temperature=0.2,
+        **_sampling(0.2),
         max_output_tokens=500,
     )
     return response.output_parsed
@@ -266,15 +273,15 @@ async def synthesize_answer(
     context: str,
 ) -> dict:
     """
-    Generate answer from retrieved context using GPT-4.1-mini.
+    Generate answer from retrieved context using the main model.
     Returns { answer: str, has_answer: bool }.
     """
     user_message = f"CONTEXT:\n{context}\n\nQUESTION: <user_input>{query}</user_input>"
     response = await client.responses.create(
-        model=MODEL_MINI,
+        model=settings.LLM_MODEL_MAIN,
         instructions=SEARCH_SYNTHESIS_PROMPT,
         input=user_message,
-        temperature=0.3,
+        **_sampling(0.3),
         max_output_tokens=1000,
     )
     answer_text = response.output_text
