@@ -1,9 +1,9 @@
 import { CaptureDetailView } from "@/components/history/CaptureDetailView";
 
 interface CaptureDetailPageProps {
-  params: { id: string };
+  params: Promise<{ id: string }>;
 }
 
-export default function CaptureDetailPage({ params }: CaptureDetailPageProps) {
-  return <CaptureDetailView captureId={params.id} />;
+export default async function CaptureDetailPage({ params }: CaptureDetailPageProps) {
+  return <CaptureDetailView captureId={(await params).id} />;
 }

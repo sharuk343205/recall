@@ -14,6 +14,7 @@ import asyncpg
 from openai import AsyncOpenAI
 
 from config import settings
+from core import budget
 from models.capture_models import (
     ExtractedFacts, FactDecisions, GeneratedQuestions, QuestionReviews, TidyVerdict,
 )
@@ -64,6 +65,8 @@ async def _write_call_log(pool: asyncpg.Pool, *row) -> None:
 
 
 def _log_call(purpose: str, model: str, prompt: str, started: float, usage, error: str | None) -> None:
+    if usage:
+        budget.add(budget.AI_TOKENS, (getattr(usage, "input_tokens", 0) or 0) + (getattr(usage, "output_tokens", 0) or 0))
     if _log_pool is None:
         return
     task = asyncio.create_task(_write_call_log(
@@ -106,6 +109,7 @@ async def _call(
     One AI call. With `schema`, returns a validated instance of it; otherwise the text.
     Raises LLMError when the output is empty or was cut off.
     """
+    await budget.check(budget.AI_TOKENS)
     model = model or settings.LLM_MODEL_MAIN
     options = dict(
         model=model, instructions=prompt, input=user_message,
@@ -391,6 +395,7 @@ async def check_for_mistake(client: AsyncOpenAI, notes: str, history: str, sayin
 
 async def stream_tutor(client: AsyncOpenAI, message: str, tools: list[dict]):
     """The tutor's next move. Yields ("text", piece) while it is written, then ("tool", name, arguments)."""
+    await budget.check(budget.AI_TOKENS)
     prompt, model = _load_prompt("tutor_voice.txt"), settings.LLM_MODEL_MAIN
     started = time.monotonic()
     usage = error = None

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
+import { AccessGate } from "@/components/layout/AccessGate";
 import { AppShell } from "@/components/layout/AppShell";
 import { PWARegistration } from "@/components/layout/PWARegistration";
 import { ThemeProvider } from "@/components/shared/ThemeProvider";
@@ -31,7 +32,9 @@ export default function RootLayout({
       <body className={inter.className}>
         <ThemeProvider>
           <PWARegistration />
-          <AppShell>{children}</AppShell>
+          <AccessGate>
+            <AppShell>{children}</AppShell>
+          </AccessGate>
         </ThemeProvider>
       </body>
     </html>
