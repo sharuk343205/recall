@@ -6,19 +6,21 @@ import type { TranscriptEntry } from "@/hooks/useVoiceAgent";
 
 interface VoiceTranscriptProps {
   entries: TranscriptEntry[];
+  /** What the learner is saying right now, still being recognised */
+  partial?: string;
   className?: string;
 }
 
-export function VoiceTranscript({ entries, className }: VoiceTranscriptProps) {
+export function VoiceTranscript({ entries, partial, className }: VoiceTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [entries]);
+  }, [entries, partial]);
 
-  if (entries.length === 0) {
+  if (entries.length === 0 && !partial) {
     return (
       <div
         className={cn(
@@ -55,6 +57,12 @@ export function VoiceTranscript({ entries, className }: VoiceTranscriptProps) {
           </div>
         );
       })}
+      {partial && (
+        <div className="flex gap-2 text-sm rounded-lg px-3 py-2 bg-muted/50 opacity-60">
+          <span className="font-semibold shrink-0 text-foreground">You:</span>
+          <span className="italic text-foreground/90">{partial}</span>
+        </div>
+      )}
     </div>
   );
 }

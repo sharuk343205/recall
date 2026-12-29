@@ -39,14 +39,13 @@ class Settings(BaseSettings):
     COHERE_API_KEY: str = ""
     COHERE_RERANK_MODEL: str = "rerank-v3.5"
 
-    # Deepgram Voice Agent
+    # Voice tutor: Deepgram listens and speaks, LLM_MODEL_MAIN thinks.
     DEEPGRAM_API_KEY: str = ""
     DEEPGRAM_ENABLED: bool = False
     MAX_VOICE_SESSION_MINUTES: int = 15
     MAX_VOICE_MINUTES_PER_DAY: int = 60
-    DEEPGRAM_VOICE_MODEL: str = "aura-2-andromeda-en"
-    DEEPGRAM_STT_MODEL: str = "nova-3"
-    DEEPGRAM_LLM_MODEL: str = "gpt-6-luna"
+    TUTOR_LISTEN_MODEL: str = "flux-general-en"
+    TUTOR_VOICE: str = "aura-2-thalia-en"
 
     # Read-aloud (Deepgram text-to-speech). Needs DEEPGRAM_API_KEY only;
     # it works even when the voice agent (DEEPGRAM_ENABLED) is off.
@@ -92,6 +91,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=True,
+        extra="ignore",  # settings that were removed may still be in someone's .env
     )
 
 

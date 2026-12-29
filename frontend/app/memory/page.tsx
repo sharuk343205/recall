@@ -9,20 +9,25 @@ import { PageHeader } from "@/components/shared/PageHeader";
 import { LoadingSpinner } from "@/components/shared/LoadingSpinner";
 import { ErrorState } from "@/components/shared/ErrorState";
 import { toast } from "@/hooks/use-toast";
-import { getMemorySuggestions, getRetiredFacts, resolveSuggestion, restoreFact, runTidy } from "@/lib/api";
+import {
+  createCapture, deleteMixup, getMemorySuggestions, getMixups, getRetiredFacts, markMixupFixed, resolveSuggestion,
+  restoreFact, runTidy,
+} from "@/lib/api";
 import { formatRelativeDate } from "@/lib/utils";
-import type { MemorySuggestion, RetiredFact } from "@/types/api";
+import type { MemorySuggestion, Mixup, RetiredFact } from "@/types/api";
 
 export default function MemoryPage() {
   const [suggestions, setSuggestions] = useState<MemorySuggestion[]>([]);
   const [retired, setRetired] = useState<RetiredFact[]>([]);
+  const [mixups, setMixups] = useState<Mixup[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [open, history] = await Promise.all([getMemorySuggestions(), getRetiredFacts()]);
+      const [open, history, mixed] = await Promise.all([getMemorySuggestions(), getRetiredFacts(), getMixups()]);
+      setMixups(mixed);
       setSuggestions(open);
       setRetired(history);
       setError(null);
@@ -60,6 +65,9 @@ export default function MemoryPage() {
       const { suggestions: found } = await runTidy();
       return found ? `Found ${found} ${found === 1 ? "pair" : "pairs"} to look at` : "Nothing new to tidy up";
     });
+
+  const openMixups = mixups.filter((m) => !m.resolved_at);
+  const fixedCount = mixups.length - openMixups.length;
 
   if (loading) return <LoadingSpinner message="Loading..." />;
   if (error) return <ErrorState message={error} onRetry={load} />;
@@ -128,6 +136,69 @@ export default function MemoryPage() {
           ))}
         </div>
       )}
+
+      <section className="space-y-3">
+        <div>
+          <h2 className="text-sm font-semibold">What you mix up</h2>
+          <p className="text-xs text-muted-foreground">
+            Your tutor checks these again. One counts as fixed when you get it right on a later day without help.
+            {fixedCount > 0 && ` Fixed so far: ${fixedCount}.`}
+          </p>
+        </div>
+        {openMixups.length === 0 ? (
+          <p className="rounded-xl border border-dashed border-border py-6 text-center text-sm text-muted-foreground">
+            No open mix-ups.
+          </p>
+        ) : (
+          <ul className="divide-y divide-border rounded-xl border border-border">
+            {openMixups.map((m) => (
+              <li key={m.id} className="space-y-3 p-4">
+                <div className="space-y-1 text-sm">
+                  <p className="text-muted-foreground">You said: {m.said}</p>
+                  <p>Really: {m.correction}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {formatRelativeDate(m.last_seen_at)}
+                    {m.times_seen > 1 && ` · ${m.times_seen} times`}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {!m.question_id && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy !== null}
+                      onClick={() =>
+                        run(m.id, async () => {
+                          const saved = await createCapture({ raw_text: m.correction, source_type: "text" });
+                          return saved.questions_count ? "Added to your reviews" : "Already in your notes";
+                        })
+                      }
+                    >
+                      Quiz me on this
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy !== null}
+                    onClick={() => run(m.id, () => markMixupFixed(m.id))}
+                  >
+                    I know it now
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy !== null}
+                    onClick={() => run(m.id, () => deleteMixup(m.id))}
+                  >
+                    Not a mix-up
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       {retired.length > 0 && (
         <section className="space-y-3">

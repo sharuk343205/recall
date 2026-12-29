@@ -28,3 +28,4 @@ Thumbs.db
 # Test artifacts
 backend/test_security.py
 frontend/tsconfig.tsbuildinfo
+backend/tutor_lab/runs/

@@ -5,7 +5,7 @@
 class AudioCaptureProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this._bufferSize = 2048;
+    this._bufferSize = 1280; // 80 ms at 16 kHz, what the speech recogniser likes best
     this._buffer = new Float32Array(this._bufferSize);
     this._bufferIndex = 0;
   }

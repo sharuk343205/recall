@@ -18,7 +18,6 @@ os.environ.setdefault("OPENAI_API_KEY", "sk-test-key")
 from services.voice_service import (
     UnifiedVoiceSession,
     VoiceSessionManager,
-    UNIFIED_FUNCTIONS,
 )
 
 
@@ -52,91 +51,6 @@ def manager(mock_pool, mock_openai, mock_scheduler):
 # =========================================================================
 # 1. Settings Configuration Tests
 # =========================================================================
-
-class TestBuildSettingsConfig:
-    """Verify Deepgram Settings message matches API spec."""
-
-    def test_settings_type_is_correct(self, manager):
-        session = UnifiedVoiceSession()
-        config = manager.build_settings_config(session)
-        assert config["type"] == "Settings"
-
-    def test_audio_input_format(self, manager):
-        session = UnifiedVoiceSession()
-        config = manager.build_settings_config(session)
-        assert config["audio"]["input"]["encoding"] == "linear16"
-        assert config["audio"]["input"]["sample_rate"] == 16000
-
-    def test_audio_output_format(self, manager):
-        session = UnifiedVoiceSession()
-        config = manager.build_settings_config(session)
-        assert config["audio"]["output"]["encoding"] == "linear16"
-        assert config["audio"]["output"]["sample_rate"] == 24000
-        assert config["audio"]["output"]["container"] == "none"
-
-    def test_listen_provider_nested(self, manager):
-        session = UnifiedVoiceSession()
-        config = manager.build_settings_config(session)
-        listen = config["agent"]["listen"]
-        assert "provider" in listen
-        assert listen["provider"]["type"] == "deepgram"
-        assert "model" in listen["provider"]
-        assert "keyterms" in listen["provider"]
-
-    def test_think_provider_nested(self, manager):
-        session = UnifiedVoiceSession()
-        config = manager.build_settings_config(session)
-        think = config["agent"]["think"]
-        assert think["provider"]["type"] == "open_ai"
-        assert "model" in think["provider"]
-        # Current OpenAI models reject a custom temperature here, which kills the session
-        assert "temperature" not in think["provider"]
-        # ...and reject function tools unless reasoning is off
-        assert think["provider"]["reasoning_mode"] == "none"
-        # Should use "prompt" not "instructions"
-        assert "prompt" in think
-        assert "instructions" not in think
-        # max_tokens should NOT be in provider (Deepgram doesn't support it)
-        assert "max_tokens" not in think["provider"]
-
-    def test_speak_provider_nested(self, manager):
-        session = UnifiedVoiceSession()
-        config = manager.build_settings_config(session)
-        speak = config["agent"]["speak"]
-        assert "provider" in speak
-        assert speak["provider"]["type"] == "deepgram"
-        assert "model" in speak["provider"]
-
-    def test_core_functions_always_included(self, manager):
-        # The unified session exposes one function set rather than a per-mode subset.
-        session = UnifiedVoiceSession()
-        config = manager.build_settings_config(session)
-        fn_names = {f["name"] for f in config["agent"]["think"]["functions"]}
-        assert "search_knowledge" in fn_names
-        assert "end_session" in fn_names
-
-    def test_capture_mode_has_finish_capture(self, manager):
-        session = UnifiedVoiceSession()
-        config = manager.build_settings_config(session)
-        fn_names = {f["name"] for f in config["agent"]["think"]["functions"]}
-        assert "finish_capture" in fn_names
-        assert "save_why_it_matters" in fn_names
-
-    def test_review_functions_exposed(self, manager):
-        session = UnifiedVoiceSession()
-        config = manager.build_settings_config(session)
-        fn_names = {f["name"] for f in config["agent"]["think"]["functions"]}
-        # "rate_question" is gone — evaluate_answer auto-rates via FSRS.
-        assert "next_question" in fn_names
-        assert "evaluate_answer" in fn_names
-        assert "start_review_session" in fn_names
-
-    @pytest.mark.skip(
-        reason="teach-by-voice was dropped from the unified agent; teaching is HTTP-only "
-               "via /api/teach — see UNIFIED_FUNCTIONS"
-    )
-    def test_teach_mode_has_teach_functions(self):
-        pass
 
 
 # =========================================================================
@@ -173,11 +87,6 @@ class TestFunctionWhitelist:
         session = UnifiedVoiceSession()
         result = json.loads(await manager.handle_function_call(session, "hack_system", {}))
         assert "error" in result
-
-    def test_core_functions_always_exposed(self):
-        names = {f["name"] for f in UNIFIED_FUNCTIONS}
-        assert "search_knowledge" in names
-        assert "end_session" in names
 
 
 # =========================================================================
@@ -331,7 +240,7 @@ class TestCaptureFlow:
     @pytest.mark.asyncio
     async def test_end_session_processes_remaining_transcript(self, manager):
         session = UnifiedVoiceSession()
-        session.transcript_buffer = "unprocessed text about how mitochondria work"
+        session.transcript_buffer = "today I learned how mitochondria work"
         session.capture_processed = False
 
         with patch("services.voice_service.CaptureService") as MockCaptureSvc:
@@ -381,14 +290,6 @@ class TestSessionDuration:
 # =========================================================================
 # 6. Teach Mode Tests
 # =========================================================================
-
-@pytest.mark.skip(
-    reason="teach-by-voice was dropped from the unified agent; _get_current_teach_chunk "
-           "no longer exists. Teaching is covered by the /api/teach HTTP endpoints."
-)
-class TestTeachMode:
-    def test_get_chunk_no_session(self):
-        pass
 
 
 # =========================================================================

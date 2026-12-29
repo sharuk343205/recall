@@ -32,7 +32,9 @@ import type {
   LearningSettings,
   GradingAgreement,
   AiUsage,
+  LastCall,
   MemorySuggestion,
+  Mixup,
   RetiredFact,
 } from "@/types/api";
 import type {
@@ -418,4 +420,25 @@ export async function restoreFact(id: string): Promise<void> {
 
 export async function runTidy(): Promise<{ suggestions: number }> {
   return request<{ suggestions: number }>("/api/memory/tidy", { method: "POST" });
+}
+
+// What the learner mixes up
+export async function getMixups(): Promise<Mixup[]> {
+  return request<Mixup[]>("/api/memory/mixups");
+}
+
+export async function markMixupFixed(id: string): Promise<void> {
+  await request(`/api/memory/mixups/${encodeURIComponent(id)}/fixed`, { method: "POST" });
+}
+
+export async function deleteMixup(id: string): Promise<void> {
+  await request(`/api/memory/mixups/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function getLastCall(): Promise<LastCall | null> {
+  return request<LastCall | null>("/api/voice/last-call");
+}
+
+export async function forgetCall(id: string): Promise<void> {
+  await request(`/api/voice/calls/${encodeURIComponent(id)}`, { method: "DELETE" });
 }

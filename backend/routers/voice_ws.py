@@ -1,25 +1,23 @@
 """
-Voice WebSocket router — bridges client audio to Deepgram Voice Agent API.
-Endpoint: ws://localhost:8000/ws/voice
+The voice tutor's connection to the page: ws://localhost:8000/ws/voice
+Sound goes both ways as binary messages, events as JSON. The call itself is services/tutor_call.py.
 """
 import asyncio
 import json
 import logging
 import time
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+import httpx
 import websockets
-import websockets.exceptions
 
 from config import settings
 from core.auth import WS_PROTOCOL
+from services.tutor_call import TutorCall
 from services.voice_service import VoiceSessionManager, UnifiedVoiceSession
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-DEEPGRAM_AGENT_URL = "wss://agent.deepgram.com/v1/agent/converse"
-
 
 # Simple in-memory rate limiter for WS sessions
 _rate_lock = asyncio.Lock()
@@ -61,17 +59,10 @@ async def _release_session(ip: str) -> None:
             _active_sessions[ip] = count - 1
 
 
-_TRANSCRIPT_BUFFER_MAX = 100_000  # 100KB cap
-
-
 @router.websocket("/voice")
-async def voice_agent_websocket(
-    websocket: WebSocket,
-    session_id: str = Query(default=""),
-):
+async def voice_agent_websocket(websocket: WebSocket):
     """
-    WebSocket endpoint that bridges client audio to Deepgram Voice Agent API.
-    Unified PA — no mode parameter needed.
+    One voice call with the tutor.
     """
     # Check if Deepgram is enabled
     if not settings.DEEPGRAM_ENABLED or not settings.DEEPGRAM_API_KEY:
@@ -134,379 +125,73 @@ async def _run_voice_session(
         await websocket.close(code=4003)
         return
 
-    # Open connection to Deepgram
-    deepgram_ws = None
+    async def send(event: dict) -> None:
+        try:
+            await websocket.send_json(event)
+        except (RuntimeError, WebSocketDisconnect):
+            pass  # the page is gone; from_page() ends the call
+
+    async def send_audio(pcm: bytes) -> None:
+        try:
+            await websocket.send_bytes(pcm)
+        except (RuntimeError, WebSocketDisconnect):
+            pass
+
+    call = TutorCall(manager, session, send, send_audio)
+
+    async def from_page() -> None:
+        """The learner's microphone, until they hang up or the page goes away."""
+        try:
+            while True:
+                msg = await websocket.receive()
+                if msg["type"] == "websocket.disconnect":
+                    return
+                if msg.get("bytes"):
+                    await call.hear(msg["bytes"])
+                elif msg.get("text"):
+                    try:
+                        data = json.loads(msg["text"])
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(data, dict) and data.get("type") == "end":
+                        return
+        finally:
+            call.hang_up()
+
+    listener = asyncio.create_task(from_page())
+    failure = None
     try:
-        headers = {"Authorization": f"Token {settings.DEEPGRAM_API_KEY}"}
-        deepgram_ws = await websockets.connect(
-            DEEPGRAM_AGENT_URL,
-            additional_headers=headers,
-            ping_interval=20,
-            ping_timeout=10,
-        )
-        logger.info(f"Connected to Deepgram Voice Agent API for session {session.session_id}")
-
-        # Step 1: Wait for Welcome message
-        welcome_msg = await asyncio.wait_for(deepgram_ws.recv(), timeout=10.0)
-        if isinstance(welcome_msg, str):
-            welcome_data = json.loads(welcome_msg)
-            if welcome_data.get("type") != "Welcome":
-                logger.warning(f"Expected Welcome, got: {welcome_data.get('type')}")
-
-        # Step 2: Send Settings configuration
-        config = manager.build_settings_config(session)
-        await deepgram_ws.send(json.dumps(config))
-
-        # Step 3: Wait for SettingsApplied before sending audio
-        settings_msg = await asyncio.wait_for(deepgram_ws.recv(), timeout=10.0)
-        if isinstance(settings_msg, str):
-            settings_data = json.loads(settings_msg)
-            if settings_data.get("type") == "Error":
-                logger.error(f"Deepgram rejected settings: {settings_data}")
-                await websocket.send_json({
-                    "type": "error",
-                    "message": "Voice agent configuration rejected.",
-                    "code": "settings_rejected",
-                })
-                await websocket.close(code=4003)
-                return
-            logger.info(f"Deepgram settings applied: {settings_data.get('type')}")
-
-        # Notify client that we're ready
-        await websocket.send_json({"type": "ready", "session_id": session.session_id})
-
-        # Run bidirectional forwarding
-        max_duration = settings.MAX_VOICE_SESSION_MINUTES * 60
-        warning_sent = False
-
-        async def client_to_deepgram():
-            """Forward audio and control messages from client to Deepgram."""
-            nonlocal warning_sent
-            try:
-                while True:
-                    # Check max duration
-                    elapsed = time.monotonic() - session.started_at
-                    if elapsed >= max_duration:
-                        logger.info(f"Session {session.session_id} hit max duration")
-                        # Trigger end session
-                        end_result = await manager.handle_function_call(session, "end_session", {})
-                        await websocket.send_json({
-                            "type": "session_end",
-                            "summary": json.loads(end_result),
-                        })
-                        return
-
-                    if not warning_sent and max_duration > 180 and elapsed >= max_duration - 180:
-                        warning_sent = True
-                        # Inject warning message
-                        try:
-                            inject_msg = {
-                                "type": "InjectAgentMessage",
-                                "message": f"We've been going for {int(elapsed // 60)} minutes. I'll wrap up in {int((max_duration - elapsed) // 60)} minutes.",
-                            }
-                            await deepgram_ws.send(json.dumps(inject_msg))
-                        except Exception:
-                            pass
-
-                    msg = await websocket.receive()
-                    if msg.get("type") == "websocket.disconnect":
-                        return
-
-                    if "bytes" in msg and msg["bytes"]:
-                        # Binary audio — forward to Deepgram
-                        await deepgram_ws.send(msg["bytes"])
-                    elif "text" in msg and msg["text"]:
-                        try:
-                            data = json.loads(msg["text"])
-                        except json.JSONDecodeError:
-                            logger.warning("Malformed JSON from client, ignoring")
-                            continue
-                        if data.get("type") == "end":
-                            # User requested end
-                            end_result = await manager.handle_function_call(session, "end_session", {})
-                            await websocket.send_json({
-                                "type": "session_end",
-                                "summary": json.loads(end_result),
-                            })
-                            return
-            except WebSocketDisconnect:
-                logger.info(f"Client disconnected from session {session.session_id}")
-            except Exception as e:
-                logger.error(f"client_to_deepgram error: {e}")
-
-        async def deepgram_to_client():
-            """Forward audio and events from Deepgram to client, intercept function calls."""
-            try:
-                async for message in deepgram_ws:
-                    if isinstance(message, bytes):
-                        # Binary TTS audio — forward to client
-                        try:
-                            await websocket.send_bytes(message)
-                        except Exception:
-                            return
-                    elif isinstance(message, str):
-                        try:
-                            data = json.loads(message)
-                        except json.JSONDecodeError:
-                            logger.warning("Malformed JSON from Deepgram, ignoring")
-                            continue
-                        msg_type = data.get("type", "")
-
-                        if msg_type == "FunctionCallRequest":
-                            # Intercept function calls from the functions array
-                            fn_calls = data.get("functions", [])
-                            for fn_call in fn_calls:
-                                fn_name = fn_call.get("name", "")
-                                fn_id = fn_call.get("id", "")
-                                # arguments is a JSON string per the API
-                                raw_args = fn_call.get("arguments", "{}")
-                                try:
-                                    fn_input = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                                except json.JSONDecodeError:
-                                    fn_input = {}
-
-                                logger.info(f"Function call: {fn_name}({fn_input})")
-
-                                result = await manager.handle_function_call(
-                                    session, fn_name, fn_input,
-                                )
-
-                                # Send result back to Deepgram using correct field names
-                                response = {
-                                    "type": "FunctionCallResponse",
-                                    "id": fn_id,
-                                    "name": fn_name,
-                                    "content": result,
-                                }
-                                await deepgram_ws.send(json.dumps(response))
-
-                                # Also notify client about the function result
-                                try:
-                                    await websocket.send_json({
-                                        "type": "function_result",
-                                        "name": fn_name,
-                                        "result": json.loads(result),
-                                    })
-                                except Exception:
-                                    pass
-
-                        elif msg_type == "ConversationText":
-                            # Transcript event
-                            role = data.get("role", "")
-                            content = data.get("content", "")
-
-                            # Accumulate user transcript for potential capture
-                            # Quiz answers are not something to capture, so they are left out.
-                            if role == "user":
-                                if not session.review_awaiting_answer and len(session.transcript_buffer) < _TRANSCRIPT_BUFFER_MAX:
-                                    session.transcript_buffer += " " + content
-
-                                # Server-side auto-evaluation during review mode
-                                # Accumulate speech fragments before evaluating
-                                if session.review_awaiting_answer and content.strip():
-                                    # Skip fragments during cooldown (prevents bleed from previous answer)
-                                    cooldown = getattr(session, '_eval_cooldown_until', 0)
-                                    if time.monotonic() < cooldown:
-                                        pass  # Ignore late-arriving fragment
-                                    else:
-                                        # Append to answer buffer
-                                        if not hasattr(session, '_answer_buffer'):
-                                            session._answer_buffer = ""
-                                        session._answer_buffer = (session._answer_buffer + " " + content).strip()
-
-                                        # Cancel any pending auto-eval timer
-                                        if hasattr(session, '_auto_eval_task') and session._auto_eval_task and not session._auto_eval_task.done():
-                                            session._auto_eval_task.cancel()
-
-                                        async def _delayed_auto_eval():
-                                            """Wait for silence, then auto-eval the accumulated answer."""
-                                            await asyncio.sleep(5.0)  # Wait 5s of silence
-                                            if not session.review_awaiting_answer:
-                                                return  # LLM already called evaluate_answer
-                                            accumulated = getattr(session, '_answer_buffer', '').strip()
-                                            session._answer_buffer = ""  # Clear buffer
-                                            if not accumulated:
-                                                return
-                                            try:
-                                                eval_result = await manager.server_side_evaluate(session, accumulated)
-                                                if eval_result:
-                                                    score = eval_result.get("score", "")
-                                                    feedback = eval_result.get("feedback", "")
-                                                    correct_answer = eval_result.get("correct_answer", "")
-
-                                                    # Build natural spoken message
-                                                    msg_parts = []
-                                                    if eval_result.get("retry_question"):
-                                                        # Teaching mode: explain and re-ask
-                                                        if score == "partial":
-                                                            msg_parts.append(f"Almost there! {feedback}")
-                                                        else:
-                                                            msg_parts.append(f"Not quite. {feedback}")
-                                                        msg_parts.append(f"The key point is: {correct_answer}.")
-                                                        msg_parts.append("Can you explain that back to me in your own words?")
-                                                    elif score == "wrong":
-                                                        msg_parts.append(f"Not quite. {feedback}")
-                                                        msg_parts.append(f"The answer is: {correct_answer}.")
-                                                    elif score == "partial":
-                                                        msg_parts.append(f"Partially right. {feedback}")
-                                                    elif score == "correct":
-                                                        msg_parts.append(feedback or "That's right!")
-                                                    else:
-                                                        msg_parts.append(feedback or "Let me check that.")
-
-                                                    if eval_result.get("done"):
-                                                        reviewed = eval_result.get("reviewed_count", 0)
-                                                        correct_count = eval_result.get("correct_count", 0)
-                                                        msg_parts.append(f"Review complete! You got {correct_count} out of {reviewed} correct.")
-                                                    elif eval_result.get("next_question") and not eval_result.get("retry_question"):
-                                                        nq = eval_result["next_question"]
-                                                        msg_parts.append(f"Next question: {nq['question_text']}")
-
-                                                    inject_text = " ".join(msg_parts)
-                                                    inject_msg = {
-                                                        "type": "InjectAgentMessage",
-                                                        "message": inject_text,
-                                                    }
-                                                    await deepgram_ws.send(json.dumps(inject_msg))
-                                                    logger.info(f"Auto-eval injected: score={score}, done={eval_result.get('done')}")
-
-                                                    try:
-                                                        await websocket.send_json({
-                                                            "type": "function_result",
-                                                            "name": "evaluate_answer",
-                                                            "result": eval_result,
-                                                            "auto_evaluated": True,
-                                                        })
-                                                    except Exception:
-                                                        pass
-                                            except Exception as e:
-                                                logger.error(f"Server-side auto-eval failed: {e}")
-
-                                        session._auto_eval_task = asyncio.create_task(_delayed_auto_eval())
-
-                            try:
-                                await websocket.send_json({
-                                    "type": "transcript",
-                                    "role": "agent" if role != "user" else "user",
-                                    "text": content,
-                                })
-                            except Exception:
-                                return
-
-                        elif msg_type == "UserStartedSpeaking":
-                            try:
-                                await websocket.send_json({
-                                    "type": "status",
-                                    "state": "user_speaking",
-                                })
-                            except Exception:
-                                return
-
-                        elif msg_type == "AgentThinking":
-                            try:
-                                await websocket.send_json({
-                                    "type": "status",
-                                    "state": "thinking",
-                                })
-                            except Exception:
-                                return
-
-                        elif msg_type == "AgentAudioDone":
-                            try:
-                                await websocket.send_json({
-                                    "type": "status",
-                                    "state": "agent_done_speaking",
-                                })
-                            except Exception:
-                                return
-
-                        elif msg_type == "Error":
-                            logger.error(f"Deepgram error: {data}")
-                            try:
-                                await websocket.send_json({
-                                    "type": "error",
-                                    "message": "Voice agent encountered an error",
-                                    "code": "deepgram_error",
-                                })
-                            except Exception:
-                                return
-
-            except websockets.exceptions.ConnectionClosed:
-                logger.info(f"Deepgram connection closed for session {session.session_id}")
-            except Exception as e:
-                logger.error(f"deepgram_to_client error: {e}")
-
-        # Run both directions concurrently
-        tasks = [
-            asyncio.create_task(client_to_deepgram()),
-            asyncio.create_task(deepgram_to_client()),
-        ]
-        # Wait for either to finish (whichever completes first cancels the other)
-        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-
-    except websockets.exceptions.InvalidStatus as e:
-        logger.error(f"Deepgram auth/connection failed: {e}")
-        try:
-            await websocket.send_json({
-                "type": "error",
-                "message": "Voice agent authentication failed",
-                "code": "auth_failed",
-            })
-        except Exception:
-            pass
-    except asyncio.TimeoutError:
-        logger.error("Deepgram connection timed out")
-        try:
-            await websocket.send_json({
-                "type": "error",
-                "message": "Voice agent connection timed out",
-                "code": "timeout",
-            })
-        except Exception:
-            pass
+        await call.run()
+    except websockets.InvalidStatus as e:
+        logger.error(f"Deepgram refused the connection: {e}")
+        failure = ("auth_failed", "Deepgram refused the connection. Check the Deepgram key and the credit left on it.")
+    except (websockets.WebSocketException, httpx.HTTPError, OSError, TimeoutError) as e:
+        logger.error(f"Voice call lost its connection: {type(e).__name__}: {e}")
+        failure = ("connection_lost", "Couldn't reach the voice service. Check your internet connection.")
     except Exception as e:
         logger.error(f"Voice session error: {e}", exc_info=True)
-        try:
-            await websocket.send_json({
-                "type": "error",
-                "message": "Voice session error",
-                "code": "internal_error",
-            })
-        except Exception:
-            pass
+        failure = ("internal_error", "The voice call failed. Please try again.")
     finally:
-        # Cleanup
-
-        if deepgram_ws:
-            try:
-                await deepgram_ws.close()
-            except Exception:
-                pass
-
+        listener.cancel()
+        await asyncio.gather(listener, return_exceptions=True)
+        # Saving what was said comes first, whatever ended the call.
         try:
-            await manager.save_leftover(session)
+            summary = await manager._end_session(session)
         except Exception as e:
             logger.error(f"Could not save the rest of the conversation: {e}")
-
-        # Log session for cost tracking
-        try:
-            await manager.log_session(session)
-        except Exception as e:
-            logger.error(f"Session logging failed: {e}")
-
-        # Close client websocket if still open
+            summary = {"ended": True, "duration_seconds": int(time.monotonic() - session.started_at)}
+        await manager.log_session(session)
+        if failure:
+            await send({"type": "error", "code": failure[0], "message": failure[1]})
+        else:
+            await send({"type": "session_end", "summary": summary})
         try:
             await websocket.close()
-        except Exception:
+        except RuntimeError:
             pass
-
-        logger.info(
-            f"Voice session {session.session_id} ended: "
-            f"workflow={session.active_workflow}, duration={int(time.monotonic() - session.started_at)}s"
-        )
+        # The learner is not waiting for this. If it fails, the background worker tries again.
+        try:
+            await manager.learner.remember_call(session.session_id)
+        except Exception as e:
+            logger.warning(f"Could not write the memory of this call yet: {type(e).__name__}: {e}")
+        logger.info(f"Voice session {session.session_id} ended after {summary['duration_seconds']}s")
