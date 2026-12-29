@@ -48,7 +48,8 @@ unset NEON
 1. **Add New → Project**, and choose this repository.
 2. Set **Root Directory** to `frontend`.
 3. Add the environment variable `NEXT_PUBLIC_API_URL` with the Render address, without a `/` at the end.
-4. Deploy, and note the address (`https://….vercel.app`).
+4. Add `CRON_SECRET` with a random value (`openssl rand -base64 32`). It lets only Vercel's timer wake the backend.
+5. Deploy, and note the address (`https://….vercel.app`).
 
 ## 4. Connect the two
 
@@ -69,5 +70,7 @@ open the Vercel address and enter the password. Each browser asks for it once.
 ## What the free plans mean
 
 - After 15 minutes without use the backend sleeps. The next visit takes about a minute.
-- While it sleeps there are no reminders, retries or nightly tidy-up. They continue when you open ReCall.
+- Only an awake backend can send reminders, retry notes and tidy up. Vercel wakes it four times a day:
+  within the hour after 04:00, 09:00, 14:00 and 21:00 UTC (`frontend/vercel.json`). A reminder therefore
+  arrives at the first of these times after the one you chose in Settings.
 - Back up now and then: **Settings → Export**, or `pg_dump` with the Neon connection string.

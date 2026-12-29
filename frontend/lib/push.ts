@@ -50,6 +50,6 @@ export async function getExistingSubscription(): Promise<PushSubscription | null
     return null;
   }
 
-  const registration = await navigator.serviceWorker.ready;
-  return registration.pushManager.getSubscription();
+  const registration = await navigator.serviceWorker.getRegistration();
+  return (await registration?.pushManager?.getSubscription()) ?? null;
 }

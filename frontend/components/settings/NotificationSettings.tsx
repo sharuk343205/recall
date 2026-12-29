@@ -13,6 +13,7 @@ import { Bell, BellOff, Send } from "lucide-react";
 export function NotificationSettings() {
   const { settings, isSubscribed, loading, permissionState, subscribe, unsubscribe, updateSettings, sendTest } = useNotifications();
   const { toast } = useToast();
+  const [busy, setBusy] = useState(false);
   const [reminderTime, setReminderTime] = useState("09:00");
 
   // Settings arrive after the first render.
@@ -42,6 +43,7 @@ export function NotificationSettings() {
   }
 
   const handleToggleNotifications = async () => {
+    setBusy(true); // the browser can take half a minute the first time
     try {
       if (isSubscribed) {
         await unsubscribe();
@@ -62,6 +64,8 @@ export function NotificationSettings() {
         description: error instanceof Error ? error.message : "Failed to toggle notifications",
         variant: "destructive",
       });
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -101,7 +105,8 @@ export function NotificationSettings() {
     }
   };
 
-  const canEnable = permissionState === 'granted' || permissionState === 'default';
+  const supported = "Notification" in window && "PushManager" in window;
+  const canEnable = supported && (permissionState === 'granted' || permissionState === 'default');
 
   return (
     <Card>
@@ -120,15 +125,22 @@ export function NotificationSettings() {
           <div className="space-y-0.5">
             <Label>Enable Notifications</Label>
             <p className="text-sm text-muted-foreground">
-              {isSubscribed ? "Notifications are active" : "Subscribe to receive reminders"}
+              {busy ? "One moment, this can take up to a minute..." : isSubscribed ? "On for this device" : "Off for this device"}
             </p>
           </div>
           <Switch
             checked={isSubscribed}
             onCheckedChange={handleToggleNotifications}
-            disabled={!canEnable}
+            disabled={!canEnable || busy}
           />
         </div>
+
+        {!supported && (
+          <p className="text-sm text-muted-foreground">
+            This browser can&apos;t show reminders. On an iPhone or iPad, first use Share → Add to Home
+            Screen, then open ReCall from there.
+          </p>
+        )}
 
         {permissionState === 'denied' && (
           <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
