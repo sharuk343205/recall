@@ -21,7 +21,8 @@ export function useNotifications() {
     try {
       const data = await getNotificationSettings();
       setSettings(data);
-      setIsSubscribed(data.subscription_active);
+      // The server knows whether any device is subscribed; this is about the one in use.
+      setIsSubscribed(data.subscription_active && (await getExistingSubscription()) !== null);
       
       if ('Notification' in window) {
         setPermissionState(Notification.permission);
@@ -64,6 +65,12 @@ export function useNotifications() {
 
       // Send to backend
       await subscribeToNotifications(subscriptionData);
+      // Without a saved schedule nothing would ever be sent.
+      await updateNotificationSettings({
+        enabled: true,
+        review_reminder_time: settings.review_reminder_time.slice(0, 5),
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      });
       setIsSubscribed(true);
       await loadSettings();
     } catch (error) {

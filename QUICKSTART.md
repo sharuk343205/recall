@@ -47,7 +47,6 @@ to apply them yourself with `migrate.py`.
 |---|---|
 | `TIMEZONE` | When your day starts, e.g. `Europe/London`. Default: the database's time zone |
 | `DEEPGRAM_API_KEY`, `DEEPGRAM_ENABLED=true` | Voice agent and read-aloud |
-| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Reminders in the browser |
 | `API_KEY` | Needed if anything but your own computer can reach the backend. Enter the same key under Settings → Server access, in the extension and in the MCP settings |
 | `MAX_AI_TOKENS_PER_DAY`, `MAX_SPOKEN_CHARS_PER_DAY` | Daily limits on what costs money (0 = none) |
 | `ALLOWED_ORIGINS` | Web addresses the app is opened from, if not `localhost:3000` |

@@ -16,6 +16,7 @@ from db import create_db_pool, close_db_pool
 from core import budget, llm
 from core.auth import get_current_user
 from core.fsrs_engine import load_scheduler
+from core.push import load_vapid_keys
 from migrate import run_migrations
 from routers import captures, reviews, stats, knowledge, voice, questions
 from routers import graph, loci, notifications, reflections, teach, voice_ws, gym, memory, learning
@@ -52,6 +53,7 @@ async def lifespan(app: FastAPI):
     
     llm.set_call_log(app.state.db_pool)
     budget.start(app.state.db_pool)
+    await load_vapid_keys(app.state.db_pool)
 
     # Scheduler with your saved target retention and personal parameters
     app.state.scheduler = await load_scheduler(app.state.db_pool)

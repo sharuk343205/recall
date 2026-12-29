@@ -22,6 +22,7 @@ import asyncpg
 import httpx
 import pytest
 import pytest_asyncio
+import requests
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -606,6 +607,27 @@ async def test_palace_becomes_reviews(app):
 async def test_item_matching():
     assert same_item("The Eiffel Tower", "eifel tower")
     assert not same_item("chapter 12", "chapter 13") and not same_item("milk", "bread")
+
+
+async def test_reminder_keys_are_made_once_and_sign_correctly(app, monkeypatch):
+    for name in ("VAPID_PRIVATE_KEY", "VAPID_PUBLIC_KEY"):
+        monkeypatch.setattr(settings, name, "")
+    await push.load_vapid_keys(app.pool)
+    made = push.ensure_vapid_keys()
+    settings.VAPID_PRIVATE_KEY = settings.VAPID_PUBLIC_KEY = ""
+    await push.load_vapid_keys(app.pool)  # a restart
+    assert push.ensure_vapid_keys() == made
+
+    sent, accepted = {}, requests.Response()
+    accepted.status_code = 201
+    monkeypatch.setattr("requests.post", lambda url, **kw: sent.update(kw, url=url) or accepted)
+    device = {"p256dh": push._new_keys()[1], "auth": base64.urlsafe_b64encode(b"a" * 16).decode()}
+    assert push.send_push_notification({"endpoint": "https://push.example/x", "keys": device}, "Hi", "There")
+    header = {k.lower(): v for k, v in sent["headers"].items()}["authorization"]
+    token, key = header.removeprefix("vapid t=").split(",k=")
+    assert key == made[1]
+    from py_vapid import Vapid
+    assert Vapid.verify(header)
 
 
 # -- reminders ----------------------------------------------------------------------
