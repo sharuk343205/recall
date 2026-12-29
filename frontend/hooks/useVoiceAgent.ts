@@ -33,6 +33,8 @@ export function useVoiceAgent() {
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [modeState, setModeState] = useState<ModeState>({ state: "idle" });
   const [error, setError] = useState<string | null>(null);
+  const [partial, setPartial] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
   const [sessionDuration, setSessionDuration] = useState(0);
   const [isAgentSpeaking, setIsAgentSpeaking] = useState(false);
   const [isUserSpeaking, setIsUserSpeaking] = useState(false);
@@ -111,6 +113,8 @@ export function useVoiceAgent() {
     async (options?: VoiceAgentOptions) => {
       // Reset state
       setError(null);
+      setPartial("");
+      setNotice(null);
       setTranscript([]);
       setModeState({ state: "idle" });
       setSessionSummary(null);
@@ -171,7 +175,7 @@ export function useVoiceAgent() {
 
         ws.onmessage = (event: MessageEvent) => {
           if (event.data instanceof ArrayBuffer) {
-            // Binary TTS audio from Deepgram
+            // The tutor's voice
             player.feed(event.data);
             setIsAgentSpeaking(true);
           } else {
@@ -222,15 +226,28 @@ export function useVoiceAgent() {
           startTimer();
           break;
 
-        case "transcript":
-          setTranscript((prev) => [
-            ...prev,
-            {
-              role: data.role as "user" | "agent",
-              text: data.text as string,
-              timestamp: Date.now(),
-            },
-          ]);
+        case "transcript": {
+          const role = data.role as "user" | "agent";
+          const text = data.text as string;
+          setNotice(null);
+          if (role === "user") setPartial("");
+          // Sentences arrive one by one; the same speaker's words belong together.
+          setTranscript((prev) => {
+            const last = prev[prev.length - 1];
+            return last?.role === role
+              ? [...prev.slice(0, -1), { ...last, text: `${last.text} ${text}` }]
+              : [...prev, { role, text, timestamp: Date.now() }];
+          });
+          break;
+        }
+
+        // What the learner is saying right now, still being recognised
+        case "partial":
+          setPartial(data.text as string);
+          break;
+
+        case "notice":
+          setNotice(data.message as string);
           break;
 
         case "status": {
@@ -259,6 +276,7 @@ export function useVoiceAgent() {
 
         case "session_end":
           setSessionSummary(data.summary as Record<string, unknown>);
+          setPartial("");
           setStatus("idle");
           stopTimer();
           break;
@@ -276,19 +294,26 @@ export function useVoiceAgent() {
   const disconnect = useCallback(() => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: "end" }));
-      // Give server time to respond, then close
-      disconnectTimeoutRef.current = setTimeout(() => cleanup(), 2000);
+      // Silence both sides now, but stay connected for the summary: saving notes takes a while.
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      playerRef.current?.stop();
+      stopTimer();
+      disconnectTimeoutRef.current = setTimeout(() => cleanup(), 20000);
     } else {
       cleanup();
     }
+    setPartial("");
+    setIsAgentSpeaking(false);
     setStatus("idle");
-  }, [cleanup]);
+  }, [cleanup, stopTimer]);
 
   return {
     status,
     isAgentSpeaking,
     isUserSpeaking,
     transcript,
+    partial,
+    notice,
     modeState,
     error,
     sessionDuration,

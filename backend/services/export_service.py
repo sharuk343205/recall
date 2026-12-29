@@ -43,8 +43,17 @@ async def export_json(pool: asyncpg.Pool) -> str:
         palaces = await conn.fetch(
             "SELECT title, palace_theme, items, walkthrough_json, created_at FROM loci_sessions ORDER BY created_at"
         )
+        mixups = await conn.fetch(
+            "SELECT said, correction, times_seen, first_seen_at, last_seen_at, resolved_at FROM mixups ORDER BY first_seen_at"
+        )
+        calls = await conn.fetch(
+            "SELECT started_at, summary, next_step, transcript FROM voice_sessions "
+            "WHERE transcript IS NOT NULL ORDER BY started_at"
+        )
     return json.dumps({
         "captures": [{**dict(r), "facts": json.loads(r["facts"])} for r in rows],
+        "mixups": [dict(m) for m in mixups],
+        "voice_calls": [{**dict(c), "transcript": json.loads(c["transcript"])["lines"]} for c in calls],
         "reflections": [dict(r) for r in reflections],
         "memory_palaces": [
             {"title": p["title"], "theme": p["palace_theme"], "created_at": p["created_at"],

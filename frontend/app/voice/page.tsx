@@ -1,18 +1,22 @@
 "use client";
 
-import { useCallback, useState, useEffect, useRef } from "react";
+import { useCallback, useState, useEffect } from "react";
 import { useVoiceAgent } from "@/hooks/useVoiceAgent";
 import { VoiceOrb } from "@/components/voice/VoiceOrb";
 import { VoiceTranscript } from "@/components/voice/VoiceTranscript";
 import { VoiceProgress } from "@/components/voice/VoiceProgress";
 import { VoiceReviewQueue, type VoiceReviewItem } from "@/components/voice/VoiceReviewQueue";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { toast } from "@/hooks/use-toast";
+import { forgetCall, getLastCall } from "@/lib/api";
+import { cn, formatRelativeDate } from "@/lib/utils";
+import type { LastCall } from "@/types/api";
 
 const SUGGESTION_CHIPS = [
   { label: "Quiz me", icon: "🧠" },
-  { label: "Capture something", icon: "💡" },
   { label: "Teach me a topic", icon: "📚" },
+  { label: "Let me explain something", icon: "🗣️" },
+  { label: "Save what I learned today", icon: "💡" },
   { label: "How am I doing?", icon: "📊" },
 ];
 
@@ -22,6 +26,8 @@ export default function VoicePage() {
     isAgentSpeaking,
     isUserSpeaking,
     transcript,
+    partial,
+    notice,
     error,
     sessionDuration,
     lastFunctionResult,
@@ -32,6 +38,21 @@ export default function VoicePage() {
 
   const isActive = status === "active" || status === "ready";
   const isConnecting = status === "connecting";
+
+  // What the tutor remembers of the previous call; the page works without it
+  const [lastCall, setLastCall] = useState<LastCall | null>(null);
+  useEffect(() => {
+    getLastCall().then(setLastCall).catch(() => {});
+  }, []);
+
+  const handleForget = async (id: string) => {
+    try {
+      await forgetCall(id);
+      setLastCall(null);
+    } catch {
+      toast({ title: "Couldn't forget that call", variant: "destructive" });
+    }
+  };
 
   // Track voice review queue state
   const [reviewQueue, setReviewQueue] = useState<VoiceReviewItem[]>([]);
@@ -46,24 +67,18 @@ export default function VoicePage() {
     correct_answer: string;
   } | null>(null);
 
-  // A missed question is rated on the first try; the second try is practice only.
-  const retryingRef = useRef(false);
-
   useEffect(() => {
     if (!lastFunctionResult) return;
     const { name, result: r } = lastFunctionResult;
     if (r.error) return;
 
-    if (name === "evaluate_answer") {
+    if (name === "grade_answer") {
       setLastEval({
         score: (r.score as string) || "",
         feedback: (r.feedback as string) || "",
         correct_answer: (r.correct_answer as string) || "",
       });
-      if (!retryingRef.current) window.dispatchEvent(new CustomEvent("review-completed"));
-      retryingRef.current = Boolean(r.retry_question);
-    } else {
-      retryingRef.current = false;
+      window.dispatchEvent(new CustomEvent("review-completed"));
     }
 
     // Starting a review, moving on and skipping all carry the next question, in
@@ -120,7 +135,7 @@ export default function VoicePage() {
 
   // Derive active workflow from last function result
   const activeWorkflow = lastFunctionResult
-    ? lastFunctionResult.name.includes("review") || lastFunctionResult.name.includes("question") || lastFunctionResult.name.includes("evaluate") || lastFunctionResult.name.includes("rate")
+    ? lastFunctionResult.name.includes("review") || lastFunctionResult.name.includes("question") || lastFunctionResult.name.includes("grade") || lastFunctionResult.name.includes("rate")
       ? "review"
       : lastFunctionResult.name.includes("teach") || lastFunctionResult.name.includes("chunk")
         ? "teach"
@@ -135,7 +150,7 @@ export default function VoicePage() {
       <div className="text-center">
         <h1 className="text-2xl font-bold">ReCall</h1>
         <p className="text-sm text-muted-foreground mt-1">
-          Your personal study companion
+          Your voice tutor. Headphones work best.
         </p>
       </div>
 
@@ -151,6 +166,21 @@ export default function VoicePage() {
               {chip.label}
             </span>
           ))}
+        </div>
+      )}
+
+      {!isActive && !isConnecting && !sessionSummary && lastCall && (
+        <div className="w-full rounded-lg border border-border p-4 text-sm">
+          <div className="flex items-start justify-between gap-3">
+            <p className="font-medium">
+              Last time <span className="font-normal text-muted-foreground">· {formatRelativeDate(lastCall.started_at)}</span>
+            </p>
+            <Button size="sm" variant="ghost" onClick={() => handleForget(lastCall.id)}>
+              Forget this
+            </Button>
+          </div>
+          <p className="text-muted-foreground">{lastCall.summary}</p>
+          {lastCall.next_step && <p className="mt-2">Next: {lastCall.next_step}</p>}
         </div>
       )}
 
@@ -183,9 +213,6 @@ export default function VoicePage() {
             )}
             {(sessionSummary.reviews as number) > 0 && (
               <> &middot; Reviews: {sessionSummary.reviews as number}</>
-            )}
-            {(sessionSummary.teaches as number) > 0 && (
-              <> &middot; Teaches: {sessionSummary.teaches as number}</>
             )}
             {sessionSummary.reviewed_count !== undefined && (
               <> &middot; {sessionSummary.review_correct as number}/{sessionSummary.reviewed_count as number} correct</>
@@ -224,7 +251,10 @@ export default function VoicePage() {
 
       {/* Transcript */}
       {(isActive || transcript.length > 0) && (
-        <VoiceTranscript entries={transcript} className="w-full" />
+        <VoiceTranscript entries={transcript} partial={partial} className="w-full" />
+      )}
+      {isActive && notice && (
+        <p role="status" className="text-sm text-yellow-600 dark:text-yellow-400">{notice}</p>
       )}
 
       {/* Progress */}

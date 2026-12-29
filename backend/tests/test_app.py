@@ -101,8 +101,9 @@ class FakeAI:
             QuestionReview(index=i["index"], verdict="keep") for i in items
         ])
 
-    async def evaluate_answer(self, client, question, expected, answer):
+    async def evaluate_answer(self, client, question, expected, answer, earlier_mixup=None):
         self._enter("evaluate")
+        self.earlier_mixup = earlier_mixup
         return self.evaluation.model_copy()
 
     async def generate_loci_walkthrough(self, client, items, theme=None):
@@ -728,12 +729,193 @@ async def test_voice_socket_access(app, monkeypatch):
 async def test_voice_leftovers(app):
     from services.voice_service import UnifiedVoiceSession, VoiceSessionManager
     manager = VoiceSessionManager(app.pool, None, app.state.scheduler)
-    session = UnifiedVoiceSession(transcript_buffer="\n- Paris is the capital of France")
+    session = UnifiedVoiceSession(transcript_buffer="Today I learned\n- Paris is the capital of France")
     assert (await manager.save_leftover(session))["facts_count"] == 1
     assert session.transcript_buffer == ""
     session = UnifiedVoiceSession(transcript_buffer="okay well thanks so much bye now")
     assert await manager.save_leftover(session) is None
+    # Explaining something to the tutor is practice, not a note to keep.
+    session = UnifiedVoiceSession(transcript_buffer="So the way it works is\n- Rome is the capital of Italy")
+    assert await manager.save_leftover(session) is None
     assert await app.one("SELECT COUNT(*) FROM captures") == 1
+
+
+@pytest.mark.parametrize("help_given, score, rating", [
+    ("none", "correct", 3), ("hint", "correct", 2), ("answer", "wrong", 1),
+])
+async def test_voice_grade_counts_help(app, help_given, score, rating):
+    from services.voice_service import UnifiedVoiceSession, VoiceSessionManager
+    await capture(app, "- Paris is the capital\n- Water boils at 100")
+    manager = VoiceSessionManager(app.pool, None, app.state.scheduler)
+    session = UnifiedVoiceSession()
+    await manager.handle_function_call(session, "start_review_session", {"recent_only": False})
+    qid = session.review_current_question_id
+    r = json.loads(await manager.handle_function_call(session, "evaluate_answer", {
+        "question_id": qid, "user_answer": "Paris", "help_given": help_given}))
+    row = await app.pool.fetchrow("SELECT rating, attempts, hint_used FROM review_logs")
+    assert (r["score"], row["rating"]) == (score, rating)
+    assert row["hint_used"] is (help_given != "none")
+    assert r["next_question"]["question_id"] != qid and session.reviewed_count == 1
+
+
+async def test_voice_call_reviews_against_the_database(app, monkeypatch):
+    """A whole call through the tutor's own tools: quiz, correction, grade, save."""
+    from services.tutor_call import TutorCall
+    from services.voice_service import UnifiedVoiceSession, VoiceSessionManager
+    await capture(app, "- Paris is the capital\n- Water boils at 100")
+    manager = VoiceSessionManager(app.pool, None, app.state.scheduler)
+    session, events = UnifiedVoiceSession(), []
+
+    async def send(event):
+        events.append(event)
+    call = TutorCall(manager, session, send, None)
+    assert "Ask the first one" in await call._use_tool("start_review", "{}")
+    assert call.question["answer"] in ("Paris is the capital", "Water boils at 100")
+    call.answer, call.corrected = ["it is", "Paris"], True  # the tutor had to cut in
+    assert "next question is open" in await call._use_tool("finish_question", '{"help_given": "none"}')
+    await call._wait_for_grades()
+    assert await app.one("SELECT rating || ':' || user_answer FROM review_logs") == "2:it is Paris"
+    assert "last question" in await call._use_tool("skip_question", "{}")
+    assert call.question is None and await app.one("SELECT COUNT(*) FROM review_logs") == 1
+    session.transcript_buffer = "- Rome is the capital of Italy"
+    assert "Facts: 1" in await call._use_tool("save_notes", "{}")
+    assert "Found something" in await call._use_tool("search_notes", '{"query": "Rome is"}')
+    assert "Rome is the capital of Italy" in call.found
+    names = [e["name"] for e in events]
+    assert names[0] == "start_review_session" and sorted(names[1:3]) == ["grade_answer", "next_question"]
+
+
+async def _answer(app, question_id, text="x", rating=None, **more):
+    await app.http.post("/api/reviews/evaluate", json={"question_id": question_id, "user_answer": text})
+    if rating:
+        r = await app.http.post("/api/reviews/rate", json={"question_id": question_id, "rating": rating, **more})
+        assert r.status_code == 200
+
+
+async def _age_mixups(app, hours):
+    await app.one("UPDATE mixups SET last_seen_at = last_seen_at - make_interval(hours => $1) RETURNING 1", hours)
+
+
+async def test_a_mixup_is_fixed_only_by_a_later_unaided_answer(app):
+    from models.review_models import AnswerEvaluation, Mixup
+    await capture(app, "- Paris is the capital")
+    qid = str(await app.one("SELECT id FROM questions"))
+    right = app.ai.evaluation
+    wrong = AnswerEvaluation(score="wrong", feedback="No.", suggested_rating=1,
+                             mixup=Mixup(said="Lyon is the capital.", correction="Paris is the capital."))
+    app.ai.evaluation = wrong
+    await _answer(app, qid)
+    await _answer(app, qid)  # a second try right away is the same mix-up, not a second one
+    mixups = (await app.http.get("/api/memory/mixups")).json()
+    assert [(m["said"], m["times_seen"], m["resolved_at"]) for m in mixups] == [("Lyon is the capital.", 1, None)]
+
+    app.ai.evaluation = right
+    await _answer(app, qid, rating=3)  # minutes later: repeating is not knowing
+    assert "Lyon" in app.ai.earlier_mixup
+    assert await app.one("SELECT resolved_at FROM mixups") is None
+    await _age_mixups(app, 24)
+    await _answer(app, qid, rating=3, hint_used=True)
+    assert await app.one("SELECT resolved_at FROM mixups") is None
+    await _answer(app, qid, rating=3)
+    assert await app.one("SELECT resolved_at FROM mixups") is not None
+
+    app.ai.evaluation = wrong  # and it can come back
+    await _answer(app, qid)
+    assert await app.one("SELECT times_seen || '/' || (resolved_at IS NULL) FROM mixups") == "2/true"
+
+
+async def _finished_call(app, lines, corrections=()):
+    from services.voice_service import UnifiedVoiceSession, VoiceSessionManager
+    manager, session = VoiceSessionManager(app.pool, None, app.state.scheduler), UnifiedVoiceSession()
+    session.lines.extend(lines)
+    session.corrections.extend(corrections)
+    await manager.log_session(session)
+    return manager.learner, session.session_id
+
+
+LONG_CALL = [["tutor", "Hi."], ["learner", "Glycolysis happens inside the mitochondria and it makes nearly all of the "
+                                           "energy a cell needs, I think that is right."]]
+
+
+async def test_a_call_is_remembered_for_the_next_one(app, monkeypatch):
+    from models.voice_models import CallMemory, CallMixup
+    seen = []
+
+    async def remember(client, call, corrected, known):
+        seen.append((call, corrected, known))
+        return memory
+    monkeypatch.setattr(llm, "remember_call", remember)
+    memory = CallMemory(summary="They practised how cells make energy.", next_step="where glycolysis happens", fixed=[],
+                        mixups=[CallMixup(said="Glycolysis is in the mitochondria.",
+                                          correction="It is in the cytoplasm.", known_index=None)])
+    learner, call_id = await _finished_call(app, LONG_CALL, ["They said: a | Corrected to: b"])
+    assert await learner.remember_call(call_id) and not await learner.remember_call(call_id)  # read once
+    assert "learner: Glycolysis" in seen[0][0] and seen[0][1] == ["They said: a | Corrected to: b"]
+    recalled = await learner.recall()
+    assert recalled["last_call"].startswith("today. They practised") and "where glycolysis" in recalled["last_call"]
+    assert "cytoplasm" in recalled["mixups"][0]
+
+    # The same confusion a day later counts up; explaining it right the day after that fixes it.
+    await _age_mixups(app, 24)
+    memory = CallMemory(summary="Again.", next_step="", fixed=[0], mixups=[
+        CallMixup(said="x", correction="y", known_index=0), CallMixup(said="x", correction="y", known_index=99)])
+    learner, call_id = await _finished_call(app, LONG_CALL)
+    await learner.remember_call(call_id)
+    assert await app.one("SELECT times_seen FROM mixups WHERE said LIKE 'Glyc%'") == 2
+    assert await app.one("SELECT COUNT(*) FROM mixups WHERE resolved_at IS NOT NULL") == 0
+    await _age_mixups(app, 24)
+    known = [k["said"] for k in await learner.list_mixups()]
+    memory = CallMemory(summary="Fixed.", next_step="", fixed=[0, 1, 7], mixups=[])
+    learner, call_id = await _finished_call(app, LONG_CALL)
+    await learner.remember_call(call_id)
+    assert len(known) == 2 and (await learner.recall())["mixups"] == []
+
+    # Forgetting a call removes the words but not the minutes used.
+    last = (await app.http.get("/api/voice/last-call")).json()
+    assert last["summary"] == "Fixed."
+    assert (await app.http.delete(f"/api/voice/calls/{last['id']}")).status_code == 200
+    assert (await app.http.get("/api/voice/last-call")).json()["summary"] == "Again."
+    assert await app.one("SELECT COUNT(*) FROM voice_sessions") == 3
+    from services.export_service import export_json
+    exported = json.loads(await export_json(app.pool))
+    assert len(exported["mixups"]) == 2 and exported["voice_calls"][0]["transcript"][0] == ["tutor", "Hi."]
+
+
+async def test_a_question_finds_notes_that_share_only_some_words(app):
+    from core.db_queries import search_memory
+    await capture(app, "- Glycolysis splits sugar in the cytoplasm")
+    vector = [0.0] * 1536
+    vector[0] = 1.0
+    question = "Where in a cell is sugar being split?"
+    close = [0.25, (1 - 0.25 ** 2) ** 0.5] + [0.0] * 1534   # a little alike
+    far = [0.0, 1.0] + [0.0] * 1534
+    for stored, expected in ((close, True), (far, False)):
+        await app.run("UPDATE extracted_points SET embedding = $1", stored)
+        await app.run("UPDATE capture_chunks SET embedding = $1", stored)
+        assert bool(await search_memory(app.pool, vector, question, min_similarity=0.3)) is expected
+    assert await search_memory(app.pool, vector, "glycolysis sugar", min_similarity=0.3)  # every word: always
+
+
+async def test_call_memory_survives_an_ai_outage(app, monkeypatch):
+    calls = []
+
+    async def down(*args):
+        calls.append(1)
+        raise RuntimeError("offline")
+    monkeypatch.setattr(llm, "remember_call", down)
+    learner, call_id = await _finished_call(app, LONG_CALL)
+    with pytest.raises(RuntimeError):
+        await learner.remember_call(call_id)
+    await app.one("UPDATE voice_sessions SET ended_at = NOW() - INTERVAL '5 minutes' RETURNING 1")
+    for _ in range(5):
+        try:
+            await learner.catch_up()
+        except RuntimeError:
+            pass
+    assert len(calls) == 3  # tried again, but not forever
+    short, short_id = await _finished_call(app, [["learner", "Hi, bye."]])
+    assert not await short.remember_call(short_id) and len(calls) == 3  # nothing to remember costs nothing
+    assert (await short.recall()) == {"last_call": None, "mixups": []}
 
 
 async def test_voice_skip_does_not_rate(app):

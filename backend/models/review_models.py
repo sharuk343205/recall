@@ -75,11 +75,17 @@ class RateResponse(BaseModel):
 
 # --- LLM Structured Output ---
 
+class Mixup(BaseModel):
+    said: str
+    correction: str
+
+
 class AnswerEvaluation(BaseModel):
     score: ScoreType
     feedback: str
     suggested_rating: int = Field(..., ge=1, le=4)
     nudge: str | None = None
+    mixup: Mixup | None = None  # only for a stated false belief, not for something forgotten
 
 
 # --- Question Management ---

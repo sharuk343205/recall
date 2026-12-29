@@ -20,6 +20,7 @@ from core.fsrs_engine import (
 from models.review_models import (
     DueResponse, EvaluateRequest, EvaluateResponse, RateRequest, RateResponse, ReviewQuestion,
 )
+from services.learner_memory import LearnerMemory
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,7 @@ class ReviewService:
         self.db_pool = db_pool
         self.openai = openai_client
         self.scheduler = scheduler
+        self.learner = LearnerMemory(db_pool, openai_client)
 
     async def get_due(self, limit: int = 20, categories: list[str] | None = None) -> DueResponse:
         """Get questions due for review, ordered by priority."""
@@ -100,7 +102,10 @@ class ReviewService:
                 question["question_text"],
                 question["answer_text"],
                 request.user_answer.strip(),
+                await self.learner.mixup_on(request.question_id),
             )
+            if evaluation.mixup:
+                await self.learner.note(request.question_id, evaluation.mixup.said, evaluation.mixup.correction)
             score, feedback, suggested = evaluation.score, evaluation.feedback, evaluation.suggested_rating
             if request.attempt == 1 and score != "correct":
                 nudge = evaluation.nudge or None
@@ -166,6 +171,8 @@ class ReviewService:
                 attempts=request.attempts,
                 hint_used=request.hint_used,
             )
+            if request.rating >= 3 and request.attempts == 1 and not request.hint_used:
+                await self.learner.settle(conn, request.question_id)
             fail_count = await conn.fetchval(
                 "SELECT COUNT(*) FROM review_logs WHERE question_id = $1 AND rating = 1",
                 question["id"],

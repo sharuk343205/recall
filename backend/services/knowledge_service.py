@@ -23,7 +23,9 @@ class KnowledgeService:
         query: str,
         limit: int | None = None,
         min_similarity: float | None = None,
+        synthesize: bool = True,
     ) -> dict:
+        """With synthesize=False, only finds the notes: faster, for a caller that words the answer itself."""
         limit = limit if limit is not None else settings.SEARCH_DEFAULT_LIMIT
         min_similarity = min_similarity if min_similarity is not None else settings.SEARCH_MIN_SIMILARITY
 
@@ -48,6 +50,8 @@ class KnowledgeService:
 
         # 4. Build context
         context, sources = _build_context(results)
+        if not synthesize:
+            return {"answer": "", "sources": sources, "has_answer": True}
 
         # 5. LLM synthesis (fallback to raw results on failure)
         try:

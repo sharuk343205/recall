@@ -11,6 +11,7 @@ import asyncpg
 
 from core.embedder import embed_missing
 from services.capture_service import CaptureBusy, CaptureService, store_chunks
+from services.learner_memory import LearnerMemory
 from services.memory_service import MemoryService
 from services.notification_service import NotificationService
 
@@ -77,6 +78,7 @@ async def run(app) -> None:
         lambda: index_captures(app),
         lambda: NotificationService(app.state.db_pool).send_due_reminder(),
         lambda: nightly_tidy(app),
+        lambda: LearnerMemory(app.state.db_pool, app.state.openai).catch_up(),
     )
     while True:
         for job in jobs:
