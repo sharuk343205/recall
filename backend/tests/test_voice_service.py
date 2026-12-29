@@ -345,3 +345,18 @@ class TestDailyBudget:
         mock_pool._conn.fetchval = AsyncMock(return_value=4000)
         result = await manager.check_daily_budget()
         assert result is False
+
+
+def test_the_greeting_uses_the_learners_time_zone(monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from config import settings
+    from services import voice_service
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 1, 7, 30, tzinfo=ZoneInfo("UTC")).astimezone(tz)
+    monkeypatch.setattr(voice_service, "datetime", Clock)
+    monkeypatch.setattr(settings, "TIMEZONE", "Asia/Kolkata")
+    assert voice_service._get_time_of_day() == "afternoon"

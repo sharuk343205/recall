@@ -81,6 +81,13 @@ async def test_waits_silently_then_speaks_up(desk, monkeypatch):
     assert desk.tutor() == ["Want a hint?"] and "[wait] is not allowed" in desk.asked[1]
 
 
+async def test_a_question_is_answered_without_waiting(desk):
+    desk.script = [[("text", "It scatters.")]]
+    await desk.words("Why is the sky blue?", "EndOfTurn")
+    await desk.call.reply_task
+    assert "[wait] is not allowed" in desk.asked[0] and desk.tutor() == ["It scatters."]
+
+
 async def test_carrying_on_cancels_the_waiting_reply(desk):
     desk.script = [[("text", "[wait]")]]
     await desk.words("Plants make sugar.", "EndOfTurn")

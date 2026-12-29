@@ -11,6 +11,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from openai import AsyncOpenAI
 from fsrs import Scheduler
@@ -70,7 +71,7 @@ class UnifiedVoiceSession:
 
 
 def _get_time_of_day() -> str:
-    hour = datetime.now().hour
+    hour = datetime.now(ZoneInfo(settings.TIMEZONE) if settings.TIMEZONE else None).hour  # servers run on UTC
     if 5 <= hour < 12:
         return "morning"
     elif 12 <= hour < 17:
