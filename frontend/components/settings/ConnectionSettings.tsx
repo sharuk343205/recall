@@ -39,7 +39,7 @@ export function ConnectionSettings() {
           Server access
         </CardTitle>
         <CardDescription>
-          Connected to {API_BASE}. A key is only needed if the server has API_KEY set. It stays in this browser.
+          Connected to <span suppressHydrationWarning>{API_BASE}</span>. A key is only needed if the server has API_KEY set. It stays in this browser.
         </CardDescription>
       </CardHeader>
       <CardContent>

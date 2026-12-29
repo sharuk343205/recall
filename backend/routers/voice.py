@@ -15,6 +15,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from config import settings
+from core import budget
 from core.rate_limiter import rate_limit
 from services.learner_memory import LearnerMemory
 
@@ -69,6 +70,8 @@ async def text_to_speech(body: TTSRequest):
     pieces = _split_for_tts(body.text)
     if not pieces:
         raise HTTPException(status_code=400, detail="Text is empty")
+    await budget.check(budget.SPOKEN)
+    budget.add(budget.SPOKEN, len(body.text))
 
     try:
         async with httpx.AsyncClient(timeout=30) as client:

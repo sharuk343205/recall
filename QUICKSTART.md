@@ -49,7 +49,10 @@ to apply them yourself with `migrate.py`.
 | `DEEPGRAM_API_KEY`, `DEEPGRAM_ENABLED=true` | Voice agent and read-aloud |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Reminders in the browser |
 | `API_KEY` | Needed if anything but your own computer can reach the backend. Enter the same key under Settings → Server access, in the extension and in the MCP settings |
+| `MAX_AI_TOKENS_PER_DAY`, `MAX_SPOKEN_CHARS_PER_DAY` | Daily limits on what costs money (0 = none) |
 | `ALLOWED_ORIGINS` | Web addresses the app is opened from, if not `localhost:3000` |
+
+To use ReCall from anywhere, see [PUBLISHING.md](PUBLISHING.md).
 
 If the backend is not on `localhost:8000`, set `NEXT_PUBLIC_API_URL` for the frontend
 before `npm run dev` or `npm run build`.

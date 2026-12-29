@@ -20,7 +20,7 @@ import httpx
 import websockets
 
 from config import settings
-from core import llm
+from core import budget, llm
 from services.voice_service import UnifiedVoiceSession, VoiceSessionManager
 
 logger = logging.getLogger(__name__)
@@ -374,6 +374,9 @@ class TutorCall:
                     return
         except asyncio.CancelledError:
             raise
+        except budget.BudgetExceeded as e:
+            await self.send({"type": "error", "code": "budget_exceeded", "message": str(e)})
+            self.closed.set()
         except Exception as e:
             logger.warning("The tutor could not reply: %s: %s", type(e).__name__, e)
             await self.send({"type": "notice", "message": "The tutor lost its words for a moment. Please say that again."})

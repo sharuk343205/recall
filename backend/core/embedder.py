@@ -5,6 +5,7 @@ import asyncpg
 from openai import AsyncOpenAI
 
 from config import settings
+from core import budget
 
 logger = logging.getLogger(__name__)
 
@@ -18,10 +19,12 @@ async def embed_texts(client: AsyncOpenAI, texts: list[str]) -> list[list[float]
     """Embed multiple texts in one API call (batch). Returns list of embeddings in input order."""
     if not texts:
         return []
+    await budget.check(budget.AI_TOKENS)
     response = await client.embeddings.create(
         model=settings.EMBEDDING_MODEL,
         input=texts,
     )
+    budget.add(budget.AI_TOKENS, response.usage.total_tokens)
     sorted_data = sorted(response.data, key=lambda x: x.index)
     return [item.embedding for item in sorted_data]
 

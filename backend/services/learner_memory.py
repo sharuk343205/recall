@@ -14,7 +14,7 @@ import uuid
 import asyncpg
 from openai import AsyncOpenAI
 
-from core import llm
+from core import budget, llm
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +126,8 @@ class LearnerMemory:
 
     async def remember_call(self, call_id: str | uuid.UUID) -> bool:
         """Read a finished call once and keep a summary and its mix-ups. False if there is nothing to do."""
+        if await budget.is_used_up(budget.AI_TOKENS):
+            return False  # tomorrow, without using up one of its attempts
         async with self.db_pool.acquire() as conn:
             call = await conn.fetchrow(
                 """

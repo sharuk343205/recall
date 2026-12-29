@@ -1,6 +1,18 @@
 /** The one place that talks to the API: base URL, API key, errors. */
 
-export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+/**
+ * On this computer the API has its own port. Opened from anywhere else (the private phone
+ * link), the same address serves both, so nothing has to be rebuilt when the address changes.
+ */
+function findApi(): string {
+  if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
+  if (typeof window === "undefined" || ["localhost", "127.0.0.1"].includes(window.location.hostname)) {
+    return "http://localhost:8000";
+  }
+  return window.location.origin;
+}
+
+export const API_BASE = findApi();
 
 const KEY_STORAGE = "recall-api-key";
 

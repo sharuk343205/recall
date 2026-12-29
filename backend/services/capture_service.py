@@ -16,7 +16,7 @@ import asyncpg
 from fsrs import Scheduler
 from openai import AsyncOpenAI
 
-from core import llm
+from core import budget, llm
 from core.db_queries import (
     _uid, insert_capture, insert_extracted_point, insert_question, set_capture_tags,
 )
@@ -342,7 +342,19 @@ class CaptureService:
                 "UPDATE captures SET processing_status = $2, next_retry_at = NOW() + $3::interval WHERE id = $1",
                 _uid(capture_id), status, delay,
             )
-        if failed and delay is None:
+        if failed and await budget.is_used_up(budget.AI_TOKENS):
+            # Not a failure of this text: try tomorrow, without using up one of its attempts.
+            async with self.db_pool.acquire() as conn:
+                await conn.execute(
+                    """
+                    UPDATE captures SET attempts = GREATEST(attempts - 1, 0),
+                        next_retry_at = CURRENT_DATE + INTERVAL '1 day 5 minutes'
+                    WHERE id = $1
+                    """,
+                    _uid(capture_id),
+                )
+            message = "Your text is saved. Today's AI limit is reached, so ReCall will process it tomorrow."
+        elif failed and delay is None:
             message = "Your text is saved, but processing it failed several times. You can retry it from History."
         if not failed:
             try:

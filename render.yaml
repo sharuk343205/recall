@@ -1,0 +1,32 @@
+# The backend on Render's free plan. See PUBLISHING.md.
+services:
+  - type: web
+    name: recall-api
+    runtime: python
+    plan: free
+    region: singapore          # keep the database in the same place
+    autoDeployTrigger: checksPass
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --no-server-header
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.11
+      - key: ENV
+        value: production
+      - key: DEEPGRAM_ENABLED
+        value: "true"
+      - key: API_KEY            # your password: Render makes a long random one
+        generateValue: true
+      # Render asks for these. They are never stored in this repository.
+      - key: DATABASE_URL
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: TIMEZONE
+        sync: false
