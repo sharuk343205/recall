@@ -179,7 +179,6 @@ async def main():
                 passed += 1
             else:
                 assert "first_question" in sr, f"Missing first_question: {sr}"
-                assert "instruction" in sr, f"Missing instruction: {sr}"
                 fq = sr["first_question"]
                 assert fq.get("question_id"), "Missing question_id in first_question"
                 print(f"    PASS: {sr['due_count']} due, first Q: {fq['question_text'][:60]}...")
@@ -210,7 +209,6 @@ async def main():
                     print(f"    Review complete: {ea['reviewed_count']} reviewed, {ea['correct_count']} correct")
                 else:
                     nq = ea.get("next_question", {})
-                    assert "instruction" in ea, f"Missing instruction in evaluate_answer response"
                     print(f"    Next Q: {nq.get('question_text', 'N/A')[:60]}...")
 
                 # 6e: Verify index advanced
@@ -220,16 +218,16 @@ async def main():
 
             # 6f: Finish capture via voice dispatch
             print("  6f: finish_capture via dispatch")
-            fc_json = await mgr.handle_function_call(session, "finish_capture", {
-                "final_transcript": "A for loop in Python iterates over sequences. Syntax: for item in iterable. "
-                                    "It can iterate over lists, strings, ranges, and dictionaries."
-            })
+            session.transcript_buffer = (
+                "A for loop in Python iterates over sequences. Syntax: for item in iterable. "
+                "It can iterate over lists, strings, ranges, and dictionaries.")
+            fc_json = await mgr.handle_function_call(session, "finish_capture", {})
             fc = json.loads(fc_json)
             if "error" in fc:
                 print(f"    WARN: {fc['error']}")
             else:
                 cap_id = fc.get("capture_id")
-                print(f"    PASS: Captured → {cap_id}, facts={fc.get('extracted_count')}, questions={fc.get('question_count')}")
+                print(f"    PASS: Captured → {cap_id}, facts={fc.get('facts_count')}, questions={fc.get('questions_count')}")
                 passed += 1
 
                 # 6g: Review recent capture
@@ -247,7 +245,6 @@ async def main():
                         print(f"    PASS (no questions yet): {rr.get('message')}")
                     else:
                         assert "first_question" in rr, f"Missing first_question: {rr}"
-                        assert "instruction" in rr, f"Missing instruction: {rr}"
                         print(f"    PASS: {rr['due_count']} questions from recent capture")
                     passed += 1
 

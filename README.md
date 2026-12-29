@@ -11,7 +11,10 @@ person, running on their own computer.
 - **Memory:** repeated facts are not stored twice, corrections replace what they correct,
   and doubtful cases wait for you under **Tidy up**. Everything can be undone.
 - **Search:** answers from your own notes, with sources.
-- Also: lessons, a voice agent, memory palaces, a knowledge graph and analytics.
+- **Voice tutor:** helps when you are stuck, stops you when something is wrong, and remembers
+  what you mixed up and where you left off. A mix-up counts as fixed only when you get it
+  right on a later day without help.
+- Also: lessons, memory palaces, a knowledge graph and analytics.
 
 | Where | What |
 |---|---|

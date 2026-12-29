@@ -23,7 +23,6 @@ from routers.voice_ws import (
     _active_sessions,
     _MAX_SESSIONS_PER_HOUR,
     _MAX_CONCURRENT_PER_IP,
-    _TRANSCRIPT_BUFFER_MAX,
 )
 
 
@@ -149,132 +148,20 @@ class TestRateLimiting:
 # 2. Mode Validation Tests
 # =========================================================================
 
-class TestModeValidation:
-    """
-    The voice agent used to take a `mode` query param (capture/review/teach) validated
-    against VALID_MODES. It was replaced by a single unified session that picks the
-    behaviour itself, so there is no mode to validate — see UNIFIED_FUNCTIONS in
-    services/voice_service.py.
-    """
-
-    @pytest.mark.skip(reason="mode param removed in the unified-voice-session refactor")
-    def test_valid_modes(self):
-        pass
-
 
 # =========================================================================
 # 3. Transcript Buffer Cap Tests
 # =========================================================================
-
-class TestTranscriptBuffer:
-    def test_buffer_max_is_100kb(self):
-        assert _TRANSCRIPT_BUFFER_MAX == 100_000
-
-    def test_buffer_accumulation_capped(self):
-        """Simulate transcript accumulation with cap."""
-        from services.voice_service import UnifiedVoiceSession
-        session = UnifiedVoiceSession()
-
-        # Fill buffer to near cap
-        session.transcript_buffer = "x" * 99_990
-
-        # Simulate the capped accumulation logic from voice_ws.py
-        content = "new content here"
-        if len(session.transcript_buffer) < _TRANSCRIPT_BUFFER_MAX:
-            session.transcript_buffer += " " + content
-
-        assert len(session.transcript_buffer) <= _TRANSCRIPT_BUFFER_MAX + 20  # Small overflow OK
-
-        # Now try when already at cap
-        session.transcript_buffer = "x" * _TRANSCRIPT_BUFFER_MAX
-        old_len = len(session.transcript_buffer)
-        if len(session.transcript_buffer) < _TRANSCRIPT_BUFFER_MAX:
-            session.transcript_buffer += " " + content
-        assert len(session.transcript_buffer) == old_len  # Not appended
 
 
 # =========================================================================
 # 4. FunctionCallRequest/Response Format Tests
 # =========================================================================
 
-class TestFunctionCallFormat:
-    """Verify our parsing matches Deepgram's actual message format."""
-
-    def test_parse_function_call_request(self):
-        """Deepgram sends functions[] array with id, name, arguments (JSON string)."""
-        deepgram_msg = {
-            "type": "FunctionCallRequest",
-            "functions": [
-                {
-                    "id": "fc_12345678-90ab-cdef-1234-567890abcdef",
-                    "name": "search_knowledge",
-                    "arguments": '{"query": "What is FSRS?"}',
-                    "client_side": True,
-                }
-            ]
-        }
-
-        fn_calls = deepgram_msg.get("functions", [])
-        assert len(fn_calls) == 1
-
-        fn = fn_calls[0]
-        assert fn["name"] == "search_knowledge"
-        assert fn["id"] == "fc_12345678-90ab-cdef-1234-567890abcdef"
-
-        # Arguments is a JSON string — must be parsed
-        args = json.loads(fn["arguments"])
-        assert args["query"] == "What is FSRS?"
-
-    def test_function_call_response_format(self):
-        """Our response must use id, name, content — not function_call_id, output."""
-        fn_id = "fc_test-id"
-        fn_name = "search_knowledge"
-        result = '{"answer": "FSRS is a spaced repetition algorithm"}'
-
-        response = {
-            "type": "FunctionCallResponse",
-            "id": fn_id,
-            "name": fn_name,
-            "content": result,
-        }
-
-        assert response["type"] == "FunctionCallResponse"
-        assert response["id"] == fn_id
-        assert response["name"] == fn_name
-        assert response["content"] == result
-        # Must NOT have old field names
-        assert "function_call_id" not in response
-        assert "output" not in response
-
-    def test_arguments_as_dict_handled(self):
-        """If arguments is already a dict (edge case), should still work."""
-        raw_args = {"query": "test"}
-        if isinstance(raw_args, str):
-            parsed = json.loads(raw_args)
-        else:
-            parsed = raw_args
-        assert parsed["query"] == "test"
-
 
 # =========================================================================
 # 5. Connection Handshake Tests
 # =========================================================================
-
-class TestConnectionHandshake:
-    """Verify we follow Welcome → Settings → SettingsApplied sequence."""
-
-    def test_welcome_message_format(self):
-        welcome = {"type": "Welcome", "request_id": "test-uuid"}
-        assert welcome["type"] == "Welcome"
-
-    def test_settings_applied_format(self):
-        applied = {"type": "SettingsApplied"}
-        assert applied["type"] == "SettingsApplied"
-
-    def test_settings_rejected_detected(self):
-        error = {"type": "Error", "description": "Invalid settings", "code": "INVALID_SETTINGS"}
-        assert error["type"] == "Error"
-        assert error["code"] == "INVALID_SETTINGS"
 
 
 # =========================================================================

@@ -2,17 +2,21 @@
 Voice router — TTS audio generation for voice review + voice agent status.
 POST /tts    → generate speech audio from text using Deepgram.
 GET  /status → check if Deepgram voice agent is available.
+GET  /last-call → what the tutor remembers of the latest call.
+DELETE /calls/{id} → forget what was said in a call.
 """
 import asyncio
 import logging
+import uuid
 
 import httpx
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from config import settings
 from core.rate_limiter import rate_limit
+from services.learner_memory import LearnerMemory
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -100,3 +104,15 @@ async def voice_status():
         "provider": None,
         "modes": [],
     }
+
+
+@router.get("/last-call")
+async def last_call(request: Request):
+    return await LearnerMemory(request.app.state.db_pool, request.app.state.openai).last_call()
+
+
+@router.delete("/calls/{call_id}")
+async def forget_call(call_id: uuid.UUID, request: Request):
+    if not await LearnerMemory(request.app.state.db_pool, request.app.state.openai).forget_call(call_id):
+        raise HTTPException(status_code=404, detail="Call not found")
+    return {"ok": True}

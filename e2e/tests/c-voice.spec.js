@@ -79,7 +79,7 @@ function cleanup(captures) {
 }
 
 // ------------------------------------------------------------------ L01/L02
-test("L01-L02 voice WebSocket connects and Deepgram applies settings", async () => {
+test("L01-L02 voice WebSocket connects and the tutor is ready", async () => {
   const browser = await chromium.launch({
     args: [
       "--use-fake-device-for-media-stream",

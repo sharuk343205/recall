@@ -30,3 +30,8 @@ Rules:
 - nudge: when the score is PARTIAL or WRONG, one short clue (max 20 words) that points towards the
   missing part so the learner can try again. It must NOT contain the answer or any key term from it.
   Null when the answer is correct.
+- mixup: only when the learner clearly states something FALSE as fact (confusing two things, a wrong cause,
+  a wrong number). said: their wrong belief in one short sentence. correction: how it really is, in one short
+  sentence. Null when they simply forgot, left something out, said they don't know, or were right.
+- If an EARLIER MIX-UP is given and this answer repeats it, say so kindly in the feedback and name the
+  difference between the two things. If it is not repeated, do not mention it.

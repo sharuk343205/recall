@@ -20,6 +20,7 @@ from models.capture_models import (
 from models.review_models import AnswerEvaluation
 from models.loci_models import LociWalkthrough
 from models.teach_models import TeachPlan, TeachAnswerEvaluation
+from models.voice_models import CallMemory, MistakeCheck
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +228,7 @@ async def evaluate_answer(
     question_text: str,
     expected_answer: str,
     user_answer: str,
+    earlier_mixup: str | None = None,
 ) -> AnswerEvaluation:
     """
     Evaluate user's answer against expected answer.
@@ -238,6 +240,8 @@ async def evaluate_answer(
         f"Expected answer: {expected_answer}\n"
         f"User's answer: <user_input>{user_answer}</user_input>"
     )
+    if earlier_mixup:
+        user_message += f"\nEARLIER MIX-UP on this question: <user_input>{earlier_mixup}</user_input>"
 
     result = await _call(
         client, "evaluate_answer", system_prompt, user_message, 0.2, 500, AnswerEvaluation,
@@ -373,3 +377,50 @@ async def synthesize_answer(
         "answer": answer_text,
         "has_answer": True,
     }
+
+
+async def check_for_mistake(client: AsyncOpenAI, notes: str, history: str, saying: str) -> MistakeCheck:
+    """Is the learner saying something false right now? Runs while they are still talking."""
+    return await _call(
+        client, "tutor_check", _load_prompt("tutor_checker.txt"),
+        f"NOTES:\n{notes}\n\nCONVERSATION:\n{history}\n\n"
+        f"LEARNER'S NEWEST WORDS:\n<user_input>{saying}</user_input>",
+        0.0, 200, MistakeCheck,
+    )
+
+
+async def stream_tutor(client: AsyncOpenAI, message: str, tools: list[dict]):
+    """The tutor's next move. Yields ("text", piece) while it is written, then ("tool", name, arguments)."""
+    prompt, model = _load_prompt("tutor_voice.txt"), settings.LLM_MODEL_MAIN
+    started = time.monotonic()
+    usage = error = None
+    try:
+        stream = await client.responses.create(
+            model=model, instructions=prompt, input=message, stream=True, max_output_tokens=300, **_sampling(0.6),
+            **({"tools": tools, "parallel_tool_calls": False} if tools else {}),
+        )
+        async for event in stream:
+            if event.type == "response.output_text.delta":
+                yield "text", event.delta
+            elif event.type == "response.output_item.done" and event.item.type == "function_call":
+                yield "tool", event.item.name, event.item.arguments
+            elif event.type == "response.completed":
+                usage = event.response.usage
+            elif event.type in ("response.failed", "error"):
+                raise LLMError("tutor: the model failed part-way")
+    except Exception as e:
+        error = f"{type(e).__name__}: {e}"[:500]
+        raise
+    finally:
+        _log_call("tutor", model, prompt, started, usage, error)
+
+
+async def remember_call(client: AsyncOpenAI, call: str, corrected: list[str], known: list[str]) -> CallMemory:
+    """What to keep from a finished voice call. Indexes refer to `known`."""
+    return await _call(
+        client, "remember_call", _load_prompt("call_memory.txt"),
+        f"KNOWN MIX-UPS:\n<user_input>{chr(10).join(f'{i}. {k}' for i, k in enumerate(known)) or '(none)'}</user_input>\n\n"
+        f"CORRECTED BY THE TUTOR:\n<user_input>{chr(10).join(corrected) or '(nothing)'}</user_input>\n\n"
+        f"CALL:\n<user_input>{call}</user_input>",
+        0.0, 900, CallMemory,
+    )

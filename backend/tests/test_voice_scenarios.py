@@ -14,11 +14,8 @@ All tests use real DB + real LLM (except where mocked for isolation).
 """
 import asyncio
 import json
-import sys
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
-
-sys.path.insert(0, "E:\\Sharuk\\recall\\backend")
 
 from services.voice_service import VoiceSessionManager, UnifiedVoiceSession
 from models.review_models import (
@@ -189,108 +186,6 @@ async def test_s1_5_empty_review():
 # SCENARIO 2: SERVER-SIDE AUTO-EVALUATION
 # =====================================================================
 
-async def test_s2_1_auto_eval_triggers():
-    """server_side_evaluate fires when awaiting answer."""
-    m = mgr()
-    s = UnifiedVoiceSession()
-    load_session_with_questions(s)
-
-    with patch("services.voice_service.ReviewService") as MockRS:
-        MockRS.return_value.evaluate_answer = AsyncMock(return_value=eval_resp(True))
-        MockRS.return_value.rate = AsyncMock()
-        result = await m.server_side_evaluate(s, "Vectors that capture meaning")
-
-    assert result is not None
-    assert result["score"] == "correct"
-    assert s.review_index == 1
-    assert s.review_awaiting_answer == True  # set for next Q
-    print("  PASS")
-
-
-async def test_s2_2_auto_eval_skips_short_phrases():
-    """server_side_evaluate skips 'yes', 'next', etc."""
-    m = mgr()
-    s = UnifiedVoiceSession()
-    load_session_with_questions(s)
-
-    for phrase in ["yes", "next", "next question", "ok", "continue", "skip", "yeah"]:
-        result = await m.server_side_evaluate(s, phrase)
-        assert result is None, f"Should skip '{phrase}'"
-        assert s.review_index == 0, f"Index should not change for '{phrase}'"
-    print("  PASS")
-
-
-async def test_s2_3_auto_eval_skips_when_not_awaiting():
-    """server_side_evaluate returns None when not in review mode."""
-    m = mgr()
-    s = UnifiedVoiceSession()
-    # Not in review mode
-    result = await m.server_side_evaluate(s, "Some answer text")
-    assert result is None
-    print("  PASS")
-
-
-async def test_s2_4_auto_eval_skips_empty():
-    """server_side_evaluate returns None for empty/whitespace input."""
-    m = mgr()
-    s = UnifiedVoiceSession()
-    load_session_with_questions(s)
-
-    result = await m.server_side_evaluate(s, "   ")
-    assert result is None
-    assert s.review_index == 0
-    print("  PASS")
-
-
-async def test_s2_5_auto_eval_advances_through_all():
-    """server_side_evaluate works for entire review cycle."""
-    m = mgr()
-    s = UnifiedVoiceSession()
-    load_session_with_questions(s)
-
-    with patch("services.voice_service.ReviewService") as MockRS:
-        MockRS.return_value.evaluate_answer = AsyncMock(return_value=eval_resp(True))
-        MockRS.return_value.rate = AsyncMock()
-
-        for i in range(3):
-            result = await m.server_side_evaluate(s, f"Answer for question {i+1}")
-            assert result is not None, f"Q{i+1}: should have result"
-            assert result["score"] == "correct"
-
-            if i < 2:
-                assert result["done"] == False
-                assert s.review_awaiting_answer == True
-            else:
-                assert result["done"] == True
-                assert s.review_awaiting_answer == False
-                assert s.active_workflow is None
-
-    assert s.reviewed_count == 3
-    assert s.review_correct == 3
-    print("  PASS")
-
-
-async def test_s2_6_auto_eval_no_double_eval():
-    """If LLM calls evaluate_answer first, server_side_evaluate returns None."""
-    m = mgr()
-    s = UnifiedVoiceSession()
-    load_session_with_questions(s)
-
-    with patch("services.voice_service.ReviewService") as MockRS:
-        MockRS.return_value.evaluate_answer = AsyncMock(return_value=eval_resp(True))
-        MockRS.return_value.rate = AsyncMock()
-
-        # Simulate LLM calling evaluate_answer first
-        await m.handle_function_call(s, "evaluate_answer", {
-            "question_id": QUESTIONS[0].question_id,
-            "user_answer": "Vectors",
-        })
-
-    # Now server_side_evaluate should see awaiting=True for Q1, not Q0
-    assert s.review_current_question_id == QUESTIONS[1].question_id
-    # Trying to evaluate Q0 again would fail since it's already advanced
-    print("  PASS")
-
 
 # =====================================================================
 # SCENARIO 3: next_question ESCAPE HATCH
@@ -311,7 +206,6 @@ async def test_s3_1_next_question_skips_without_rating():
     assert s.review_index == 1
     MockRS.return_value.rate.assert_not_called()
     assert r["question_id"] == QUESTIONS[1].question_id
-    assert r.get("instruction")
     print("  PASS")
 
 
@@ -463,12 +357,16 @@ async def test_s5_full_teach_capture_review():
         MockRS.return_value.rate = AsyncMock()
 
         # Answer Q1
-        r1 = await m.server_side_evaluate(s, "Embeddings map words to numerical vectors")
+        r1 = json.loads(await m.handle_function_call(s, "evaluate_answer", {
+            "question_id": s.review_current_question_id, "user_answer": "Embeddings map words to numerical vectors",
+        }))
         assert r1["score"] == "correct"
         assert r1["done"] == False
 
         # Answer Q2
-        r2 = await m.server_side_evaluate(s, "Similar words have vectors close together")
+        r2 = json.loads(await m.handle_function_call(s, "evaluate_answer", {
+            "question_id": s.review_current_question_id, "user_answer": "Similar words have vectors close together",
+        }))
         assert r2["score"] == "correct"
         assert r2["done"] == True
 
@@ -570,7 +468,7 @@ async def test_s8_end_with_pending_transcript():
     """end_session with unprocessed transcript → auto-captures."""
     m = mgr()
     s = UnifiedVoiceSession()
-    s.transcript_buffer = "Python lists are mutable sequences."
+    s.transcript_buffer = "Today I learned that Python lists are mutable sequences."
     s.capture_processed = False
 
     mock_resp = MagicMock()
@@ -727,7 +625,7 @@ async def test_s10_2_full_cycle_3_questions():
 
 
 async def test_s10_3_mixed_correct_incorrect():
-    """Wrong first attempt -> teach + retry; second attempt -> advance."""
+    """Right and wrong answers both move on; only right ones count."""
     m = mgr()
     s = UnifiedVoiceSession()
 
@@ -749,24 +647,14 @@ async def test_s10_3_mixed_correct_incorrect():
         assert "next_question" in r
         qid = r["next_question"]["question_id"]
 
-        # Q2 first try: wrong -> teach + retry (same question)
+        # Q2: wrong -> graded once, moves on (the tutor taught it before calling this)
         MockRS.return_value.evaluate_answer = AsyncMock(return_value=eval_resp(False))
         r = json.loads(await m.handle_function_call(s, "evaluate_answer", {
-            "question_id": qid, "user_answer": "Wrong answer",
+            "question_id": qid, "user_answer": "Wrong answer", "help_given": "answer",
         }))
         assert r.get("score") == "wrong"
         assert r.get("done") == False
-        assert "retry_question" in r
-        assert r["retry_question"]["question_id"] == qid
-        assert "next_question" not in r
-
-        # Q2 second try: still wrong -> teaches and advances to Q3
-        r = json.loads(await m.handle_function_call(s, "evaluate_answer", {
-            "question_id": qid, "user_answer": "Still wrong",
-        }))
-        assert r.get("done") == False
-        assert "next_question" in r  # advances after 2nd attempt
-        assert "retry_question" not in r
+        assert MockRS.return_value.rate.call_args[0][0].rating == 1
         qid = r["next_question"]["question_id"]
 
         # Q3: correct -> done
@@ -778,73 +666,6 @@ async def test_s10_3_mixed_correct_incorrect():
 
     assert s.review_correct == 2  # Q1 + Q3 correct
     assert s.reviewed_count == 3
-    print("  PASS")
-
-
-async def test_s10_4_auto_eval_full_cycle():
-    """Full review cycle using ONLY server_side_evaluate (LLM never calls functions)."""
-    m = mgr()
-    s = UnifiedVoiceSession()
-
-    with patch("services.voice_service.ReviewService") as MockRS:
-        MockRS.return_value.get_due = AsyncMock(
-            return_value=DueResponse(questions=QUESTIONS, total_due=3)
-        )
-        MockRS.return_value.evaluate_answer = AsyncMock(return_value=eval_resp(True))
-        MockRS.return_value.rate = AsyncMock()
-
-        # LLM calls start_review_session (this it does reliably)
-        sr = json.loads(await m.handle_function_call(s, "start_review_session", {"recent_only": False}))
-        assert sr["due_count"] == 3
-
-        # From here, LLM NEVER calls evaluate_answer
-        # Server-side auto-eval handles everything
-        for i in range(3):
-            result = await m.server_side_evaluate(s, f"My answer to question {i+1}")
-            assert result is not None
-            assert result["score"] == "correct"
-            if i < 2:
-                assert result["done"] == False
-            else:
-                assert result["done"] == True
-
-    assert s.reviewed_count == 3
-    assert s.active_workflow is None
-    assert s.review_awaiting_answer == False
-    print("  PASS")
-
-
-async def test_s10_5_wrong_answer_teaches_and_retries_via_auto_eval():
-    """Wrong via auto-eval -> teach + retry; second wrong -> advance."""
-    m = mgr()
-    s = UnifiedVoiceSession()
-
-    with patch("services.voice_service.ReviewService") as MockRS:
-        MockRS.return_value.get_due = AsyncMock(
-            return_value=DueResponse(questions=QUESTIONS, total_due=3)
-        )
-        MockRS.return_value.rate = AsyncMock()
-
-        sr = json.loads(await m.handle_function_call(s, "start_review_session", {"recent_only": False}))
-        qid = sr["first_question"]["question_id"]
-
-        # First attempt: wrong -> retry same question
-        MockRS.return_value.evaluate_answer = AsyncMock(return_value=eval_resp(False))
-        result = await m.server_side_evaluate(s, "Some wrong answer here")
-        assert result is not None
-        assert result.get("score") == "wrong"
-        assert result.get("done") == False
-        assert "retry_question" in result
-        assert result["retry_question"]["question_id"] == qid
-        assert s.review_awaiting_answer == True
-        assert s.review_current_question_id == qid  # same question
-
-        # Second attempt: still wrong -> advances
-        result = await m.server_side_evaluate(s, "Another wrong answer")
-        assert result is not None
-        assert result.get("done") == False
-        assert "next_question" in result
-        assert s.review_current_question_id != qid  # moved to next
     print("  PASS")
 
 
@@ -863,7 +684,6 @@ async def test_s11_1_block_capture_during_review():
     }))
     assert "error" in r
     assert "review" in r["error"].lower()
-    assert "instruction" in r  # should tell LLM to continue review
     # Session should still be in review mode
     assert s.active_workflow == "review"
     assert s.review_awaiting_answer == True
@@ -922,27 +742,6 @@ async def test_s11_3_capture_allowed_after_review():
     print("  PASS")
 
 
-async def test_s11_4_retry_sets_longer_cooldown():
-    """Wrong answer retry sets a longer cooldown (>4s) to block late fragments."""
-    import time
-    m = mgr()
-    s = UnifiedVoiceSession()
-    load_session_with_questions(s)
-
-    with patch("services.voice_service.ReviewService") as MockRS:
-        MockRS.return_value.evaluate_answer = AsyncMock(return_value=eval_resp(False))
-        MockRS.return_value.rate = AsyncMock()
-        r = json.loads(await m.handle_function_call(s, "evaluate_answer", {
-            "question_id": QUESTIONS[0].question_id,
-            "user_answer": "Wrong answer",
-        }))
-    assert "retry_question" in r
-    # Retry should set a long cooldown (>= 10s)
-    cooldown_remaining = s._eval_cooldown_until - time.monotonic()
-    assert cooldown_remaining > 8.0, f"Retry cooldown too short: {cooldown_remaining:.1f}s"
-    print("  PASS")
-
-
 async def test_s11_5_auto_reload_on_batch_end():
     """When batch ends but more questions are due, auto-continue instead of done."""
     m = mgr()
@@ -984,103 +783,3 @@ async def test_s11_5_auto_reload_on_batch_end():
     assert s.review_awaiting_answer == True
     assert s.active_workflow == "review"
     print("  PASS")
-
-
-# =====================================================================
-# RUN ALL TESTS
-# =====================================================================
-
-async def main():
-    print("\n" + "=" * 60)
-    print("COMPREHENSIVE VOICE SCENARIO TESTS")
-    print("=" * 60)
-
-    scenarios = [
-        ("S1: REVIEW LIFECYCLE", [
-            ("S1.1 Start review sets flags", test_s1_1_start_review_sets_awaiting),
-            ("S1.2 Evaluate clears+sets flags", test_s1_2_evaluate_clears_awaiting_sets_next),
-            ("S1.3 Evaluate last clears all", test_s1_3_evaluate_last_clears_everything),
-            ("S1.4 Start again no reset", test_s1_4_start_review_again_no_reset),
-            ("S1.5 Empty review", test_s1_5_empty_review),
-        ]),
-        ("S2: SERVER-SIDE AUTO-EVAL", [
-            ("S2.1 Auto-eval triggers", test_s2_1_auto_eval_triggers),
-            ("S2.2 Skips short phrases", test_s2_2_auto_eval_skips_short_phrases),
-            ("S2.3 Skips when not awaiting", test_s2_3_auto_eval_skips_when_not_awaiting),
-            ("S2.4 Skips empty input", test_s2_4_auto_eval_skips_empty),
-            ("S2.5 Full cycle via auto-eval", test_s2_5_auto_eval_advances_through_all),
-            ("S2.6 No double evaluation", test_s2_6_auto_eval_no_double_eval),
-        ]),
-        ("S3: NEXT_QUESTION ESCAPE", [
-            ("S3.1 Skips without rating", test_s3_1_next_question_skips_without_rating),
-            ("S3.2 Done at end", test_s3_2_next_question_at_end),
-            ("S3.3 Error with no session", test_s3_3_next_question_no_session),
-        ]),
-        ("S4: CAPTURE FLOW", [
-            ("S4.1 Finish capture", test_s4_1_finish_capture_stores_and_sets_state),
-            ("S4.2 Empty capture error", test_s4_2_finish_capture_empty_error),
-            ("S4.3 Save why_it_matters", test_s4_3_save_why_it_matters),
-            ("S4.4 No capture error", test_s4_4_save_why_no_capture),
-        ]),
-        ("S5: TEACH→CAPTURE→REVIEW", [
-            ("S5 Full flow", test_s5_full_teach_capture_review),
-        ]),
-        ("S6: SEARCH", [
-            ("S6 Search knowledge", test_s6_search_knowledge),
-        ]),
-        ("S7: REFLECTION", [
-            ("S7.1 Submit reflection", test_s7_submit_reflection),
-            ("S7.2 Empty reflection", test_s7_empty_reflection),
-        ]),
-        ("S8: SESSION", [
-            ("S8.1 End session", test_s8_end_session),
-            ("S8.2 End with pending", test_s8_end_with_pending_transcript),
-        ]),
-        ("S9: ERRORS", [
-            ("S9.1 Eval no session", test_s9_evaluate_no_session),
-            ("S9.2 Eval wrong ID", test_s9_evaluate_wrong_question_id),
-            ("S9.3 Unknown function", test_s9_unknown_function),
-        ]),
-        ("S10: EDGE CASES", [
-            ("S10.1 Review→Capture→Review recent", test_s10_1_review_then_capture_then_review_recent),
-            ("S10.2 Full 3-question cycle", test_s10_2_full_cycle_3_questions),
-            ("S10.3 Mixed correct/incorrect", test_s10_3_mixed_correct_incorrect),
-            ("S10.4 Full cycle via auto-eval only", test_s10_4_auto_eval_full_cycle),
-            ("S10.5 Wrong teaches retries then advances via auto-eval", test_s10_5_wrong_answer_teaches_and_retries_via_auto_eval),
-        ]),
-        ("S11: SERVER-SIDE ENFORCEMENT", [
-            ("S11.1 Block capture during review", test_s11_1_block_capture_during_review),
-            ("S11.2 Block save_why during review", test_s11_2_block_save_why_during_review),
-            ("S11.3 Capture allowed after review", test_s11_3_capture_allowed_after_review),
-            ("S11.4 Retry sets longer cooldown", test_s11_4_retry_sets_longer_cooldown),
-            ("S11.5 Auto-reload on batch end", test_s11_5_auto_reload_on_batch_end),
-        ]),
-    ]
-
-    total_passed = 0
-    total_failed = 0
-
-    for scenario_name, tests in scenarios:
-        print(f"\n--- {scenario_name} ---")
-        for test_name, test_fn in tests:
-            try:
-                print(f"  {test_name}...", end=" ")
-                await test_fn()
-                total_passed += 1
-            except Exception as e:
-                print(f"  FAIL: {e}")
-                import traceback
-                traceback.print_exc()
-                total_failed += 1
-
-    print(f"\n{'=' * 60}")
-    print(f"Results: {total_passed} passed, {total_failed} failed, {total_passed + total_failed} total")
-    if total_failed == 0:
-        print("ALL TESTS PASSED")
-    else:
-        print("SOME TESTS FAILED")
-        sys.exit(1)
-
-
-if __name__ == "__main__":
-    asyncio.run(main())

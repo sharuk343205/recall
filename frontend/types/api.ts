@@ -438,3 +438,21 @@ export interface RetiredFact {
   superseded_reason: string | null;
   replaced_by: string | null;
 }
+
+/** A wrong belief the learner showed, and how it really is. */
+export interface Mixup {
+  id: string;
+  said: string;
+  correction: string;
+  question_id: string | null;
+  times_seen: number;
+  last_seen_at: string;
+  resolved_at: string | null;
+}
+
+export interface LastCall {
+  id: string;
+  started_at: string;
+  summary: string;
+  next_step: string | null;
+}

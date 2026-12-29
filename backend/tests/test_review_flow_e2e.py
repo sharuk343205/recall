@@ -4,7 +4,7 @@ Simulates exactly what happens when Deepgram dispatches function calls:
   start_review_session → evaluate_answer → evaluate_answer → ... → done
 
 Tests:
-1. Review session starts and returns first question with instruction
+1. Review session starts and returns first question
 2. evaluate_answer scores, advances, and returns next question
 3. Calling start_review_session again mid-review does NOT reset the queue
 4. _get_next_question auto-rates and advances if evaluate_answer was skipped
@@ -85,7 +85,7 @@ async def _started_review_session() -> UnifiedVoiceSession:
 
 
 async def test_start_review_returns_first_question():
-    """start_review_session should return first question with instruction."""
+    """start_review_session should return first question."""
     mgr = make_manager()
     session = UnifiedVoiceSession()
 
@@ -102,11 +102,10 @@ async def test_start_review_returns_first_question():
 
     assert result["due_count"] == 3, f"Expected 3 due, got {result['due_count']}"
     assert "first_question" in result, "Missing first_question"
-    assert "instruction" in result, "Missing instruction field"
     assert result["first_question"]["question_id"] == FAKE_QUESTIONS[0].question_id
     assert session.review_index == 0
     assert session.active_workflow == "review"
-    print("  PASS: start_review_session returns first question with instruction")
+    print("  PASS: start_review_session returns first question")
     return session
 
 
@@ -132,7 +131,6 @@ async def test_start_review_again_doesnt_reset(session: UnifiedVoiceSession | No
         result = json.loads(result_json)
 
     assert result.get("session_already_active") == True, "Should flag session as already active"
-    assert "instruction" in result, "Missing instruction field"
     assert result["first_question"]["question_id"] == FAKE_QUESTIONS[1].question_id, \
         f"Should return current question (index 1), got {result['first_question']['question_id']}"
     assert session.review_index == 1, "Index should NOT have been reset"
@@ -171,11 +169,10 @@ async def test_evaluate_answer_advances():
     assert result["score"] == "correct", f"Expected correct, got {result['score']}"
     assert result.get("done") == False, "Should not be done yet"
     assert "next_question" in result, "Should have next_question"
-    assert "instruction" in result, "Missing instruction in evaluate_answer response"
     assert result["next_question"]["question_id"] == FAKE_QUESTIONS[1].question_id
     assert session.review_index == 1, f"Index should be 1, got {session.review_index}"
     assert FAKE_QUESTIONS[0].question_id in session.rated_question_ids
-    print("  PASS: evaluate_answer scores, rates, advances, returns next question with instruction")
+    print("  PASS: evaluate_answer scores, rates, advances, returns next question")
     return session
 
 
@@ -276,9 +273,8 @@ async def test_next_question_function():
         await asyncio.sleep(0.1)
 
     assert session.review_index == 1, f"Index should be 1, got {session.review_index}"
-    assert "instruction" in result, "Missing instruction field"
     assert result["question_id"] == FAKE_QUESTIONS[1].question_id
-    print("  PASS: next_question function auto-advances and returns instruction")
+    print("  PASS: next_question function auto-advances")
 
 
 async def test_full_review_cycle():
@@ -312,7 +308,6 @@ async def test_full_review_cycle():
             if i < 2:
                 assert r["done"] == False, f"Question {i+1}: should not be done yet"
                 assert "next_question" in r
-                assert "instruction" in r, f"Question {i+1}: missing instruction"
                 current_qid = r["next_question"]["question_id"]
             else:
                 assert r["done"] == True, "Last question: should be done"
