@@ -47,6 +47,7 @@ async def lifespan(app: FastAPI):
     
     # Initialize OpenAI client
     app.state.openai = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
+    app.state.openai.responses  # loads 500 modules on first use: seconds on a small server, so not during a call
     logger.info("OpenAI client initialized")
     
     llm.set_call_log(app.state.db_pool)

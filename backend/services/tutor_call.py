@@ -633,4 +633,5 @@ class TutorCall:
         elif time.monotonic() - self.last_word > 3:
             self._reply("The learner trailed off without finishing and has been quiet for several seconds.", False)
         else:
-            self._reply("The learner paused.")
+            # Whoever asks something is waiting for the answer, not thinking.
+            self._reply("The learner paused.", may_wait=not text.rstrip().endswith("?"))
